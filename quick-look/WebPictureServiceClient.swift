@@ -37,7 +37,7 @@ nonisolated final class WebPictureServiceClient: @unchecked Sendable {
         (open?.remoteObjectProxy as? WebPictureService)?.cancel(request)
     }
 
-    func download(_ url: URL, first limit: Int?) async -> WebPictureDownload.Loaded? {
+    func download(_ url: URL, first limit: Int?, upTo maximum: Int) async -> WebPictureDownload.Outcome {
         let connection = connection(to: Self.serviceName)
         let request = UUID().uuidString
         return await withTaskCancellationHandler {
@@ -45,11 +45,13 @@ nonisolated final class WebPictureServiceClient: @unchecked Sendable {
                 // The system calls one of the two: the answer, or this for
                 // a connection that failed.
                 let service = connection.remoteObjectProxyWithErrorHandler { _ in
-                    continuation.resume(returning: nil)
+                    continuation.resume(returning: .init(loaded: nil, bytesRead: 0))
                 } as? WebPictureService
-                guard let service else { return continuation.resume(returning: nil) }
-                service.download(url.absoluteString, first: limit ?? 0, request: request) { data, whole, isDrawing in
-                    continuation.resume(returning: data.map { .init(data: $0, whole: whole, isDrawing: isDrawing) })
+                guard let service else { return continuation.resume(returning: .init(loaded: nil, bytesRead: 0)) }
+                service.download(url.absoluteString, first: limit ?? 0, maximum: maximum, request: request) {
+                    data, whole, isDrawing, bytesRead in
+                    let loaded = data.map { WebPictureDownload.Loaded(data: $0, whole: whole, isDrawing: isDrawing) }
+                    continuation.resume(returning: .init(loaded: loaded, bytesRead: bytesRead))
                 }
             }
         } onCancel: {

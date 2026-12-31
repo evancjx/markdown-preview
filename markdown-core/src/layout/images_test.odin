@@ -172,6 +172,19 @@ test_the_estimate_knows_the_pictures :: proc(t: ^testing.T) {
 	testing.expect_value(t, shaped_line(&f.page, 0, 0).line.width, width)
 }
 
+@(test)
+test_an_image_is_wanted_only_when_layout_reaches_it :: proc(t: ^testing.T) {
+	f: Fixture
+	setup(&f, "![near](near.png)\n\none\n\ntwo\n\nthree\n\nfour\n\nfive\n\n![far](far.png)\n", 600)
+	defer teardown(&f)
+	lay_out(&f.page, 0, 80, 0)
+	testing.expect_value(t, len(f.pictures.wanted), 1)
+	testing.expect_value(t, f.pictures.wanted[0].address, "near.png")
+	all(&f.page)
+	testing.expect_value(t, len(f.pictures.wanted), 2)
+	testing.expect_value(t, f.pictures.wanted[1].address, "far.png")
+}
+
 // The picture of a failed image is the small box again.
 @(test)
 test_a_failed_picture_has_the_small_box :: proc(t: ^testing.T) {

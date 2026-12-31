@@ -23,16 +23,17 @@ final class WebPictureLoader: NSObject, NSXPCListenerDelegate, WebPictureService
     private let lock = NSLock()
     private var loads: [String: Task<Void, Never>] = [:]
 
-    func download(_ address: String, first limit: Int, request: String,
-                  reply: @escaping @Sendable (Data?, Bool, Bool) -> Void) {
-        guard let url = SecureWebAddress.url(address) else { return reply(nil, false, false) }
+    func download(_ address: String, first limit: Int, maximum: Int, request: String,
+                  reply: @escaping @Sendable (Data?, Bool, Bool, Int) -> Void) {
+        guard let url = SecureWebAddress.url(address) else { return reply(nil, false, false, 0) }
         // Made inside the lock: the load takes itself off the list only
         // after it is on it.
         lock.withLock {
             loads[request] = Task {
-                let loaded = await WebPictureDownload.load(url, first: limit > 0 ? limit : nil)
+                let outcome = await WebPictureDownload.load(url, first: limit > 0 ? limit : nil, upTo: maximum)
                 self.lock.withLock { _ = self.loads.removeValue(forKey: request) }
-                reply(loaded?.data, loaded?.whole ?? false, loaded?.isDrawing ?? false)
+                reply(outcome.loaded?.data, outcome.loaded?.whole ?? false,
+                      outcome.loaded?.isDrawing ?? false, outcome.bytesRead)
             }
         }
     }
