@@ -1,6 +1,7 @@
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
+import Darwin
 
 enum InlineLocalAssets {
 
@@ -19,7 +20,22 @@ enum InlineLocalAssets {
     static func rewriteRelativeImages(
         html: String,
         baseDirectory: URL,
-        reader: (URL) throws -> Data,
+        perImageByteCap: Int = 4 * 1024 * 1024,
+        cumulativeByteCap: Int = 8 * 1024 * 1024
+    ) -> Result {
+        rewriteRelativeImages(
+            html: html,
+            baseDirectory: baseDirectory,
+            reader: readBoundedRegularFile,
+            perImageByteCap: perImageByteCap,
+            cumulativeByteCap: cumulativeByteCap
+        )
+    }
+
+    static func rewriteRelativeImages(
+        html: String,
+        baseDirectory: URL,
+        reader: (URL, Int) throws -> Data,
         perImageByteCap: Int = 4 * 1024 * 1024,
         cumulativeByteCap: Int = 8 * 1024 * 1024
     ) -> Result {
@@ -32,7 +48,7 @@ enum InlineLocalAssets {
             return Result(html: html, attachments: [:])
         }
 
-        let base = baseDirectory.standardizedFileURL
+        let base = baseDirectory.resolvingSymlinksInPath().standardizedFileURL
         var attachments: [String: Attachment] = [:]
         var srcToCID: [String: String] = [:]
         var cumulativeBytes = 0
@@ -49,14 +65,22 @@ enum InlineLocalAssets {
             let prefix = nsHtml.substring(with: match.range(at: 1))
             let src = nsHtml.substring(with: match.range(at: 3))
             let suffix = nsHtml.substring(with: match.range(at: 4))
+            let remainingByteCap = min(
+                perImageByteCap,
+                cumulativeByteCap - cumulativeBytes
+            )
 
             let replacement: String
             if let existingCID = srcToCID[src] {
                 replacement = "\(prefix)cid:\(existingCID)\(suffix)"
-            } else if let resolved = resolveRelative(src: src, baseDirectory: baseDirectory),
-                      let data = try? reader(resolved),
-                      data.count <= perImageByteCap,
-                      cumulativeBytes + data.count <= cumulativeByteCap,
+            } else if remainingByteCap >= 0,
+                      let resolved = resolveRelative(
+                        src: src,
+                        baseDirectory: baseDirectory,
+                        resolvedBaseDirectory: base
+                      ),
+                      let data = try? reader(resolved, remainingByteCap),
+                      data.count <= remainingByteCap,
                       isDescendantOrSame(resolved, of: base) || isImageData(data, url: resolved) {
                 let cid = "md-asset-\(attachments.count)"
                 attachments[cid] = Attachment(
@@ -134,7 +158,11 @@ enum InlineLocalAssets {
     /// Like the app's `md-asset` scheme, `../` paths and absolute filesystem
     /// paths resolve (#488). Files outside the document folder must have an
     /// image type, so a previewed file can't pull arbitrary files into the page.
-    private static func resolveRelative(src attribute: String, baseDirectory: URL) -> URL? {
+    private static func resolveRelative(
+        src attribute: String,
+        baseDirectory: URL,
+        resolvedBaseDirectory: URL
+    ) -> URL? {
         // The renderer escapes `&` in attributes (`a&b.png` → `a&amp;b.png`).
         // WebKit would read the unescaped value, so resolve that one.
         let src = decodingCharacterReferences(attribute)
@@ -154,8 +182,11 @@ enum InlineLocalAssets {
 
         let base = baseDirectory.standardizedFileURL
         let candidate = URL(fileURLWithPath: decoded, relativeTo: base).standardizedFileURL
-        guard isDescendantOrSame(candidate, of: base) || isImageFile(candidate) else { return nil }
-        return candidate
+        let resolved = candidate.resolvingSymlinksInPath().standardizedFileURL
+        guard isDescendantOrSame(resolved, of: resolvedBaseDirectory) || isImageFile(resolved) else {
+            return nil
+        }
+        return resolved
     }
 
     /// Decodes the character references an attribute value can carry:
@@ -214,9 +245,6 @@ enum InlineLocalAssets {
         UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) ?? false
     }
 
-    /// The name check alone trusts the filename: `x.png` can be a symlink to,
-    /// or a rename of, any readable file. Outside the document folder the
-    /// bytes must decode as an image too.
     private static func isImageData(_ data: Data, url: URL) -> Bool {
         if UTType(filenameExtension: url.pathExtension)?.conforms(to: .svg) == true {
             return SVGRootCheck.hasSVGRoot(data)
@@ -241,6 +269,54 @@ enum InlineLocalAssets {
         let candidatePath = candidate.standardizedFileURL.path
         let basePath = baseDirectory.standardizedFileURL.path
         return candidatePath == basePath || candidatePath.hasPrefix(basePath + "/")
+    }
+
+    private enum BoundedReadError: Error {
+        case invalidByteLimit
+        case notRegularFile
+        case exceedsByteLimit
+    }
+
+    private static func readBoundedRegularFile(_ url: URL, byteLimit: Int) throws -> Data {
+        guard byteLimit >= 0, byteLimit < Int.max else {
+            throw BoundedReadError.invalidByteLimit
+        }
+
+        let descriptor = Darwin.open(
+            url.path,
+            O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC
+        )
+        guard descriptor >= 0 else { throw currentPOSIXError() }
+        defer { Darwin.close(descriptor) }
+
+        var status = stat()
+        guard Darwin.fstat(descriptor, &status) == 0 else { throw currentPOSIXError() }
+        guard status.st_mode & S_IFMT == S_IFREG else {
+            throw BoundedReadError.notRegularFile
+        }
+
+        let maximumRead = byteLimit + 1
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: min(64 * 1024, maximumRead))
+
+        while data.count < maximumRead {
+            let requested = min(buffer.count, maximumRead - data.count)
+            let count = buffer.withUnsafeMutableBytes { bytes in
+                Darwin.read(descriptor, bytes.baseAddress, requested)
+            }
+            if count == 0 { return data }
+            if count < 0 {
+                if errno == EINTR { continue }
+                throw currentPOSIXError()
+            }
+            data.append(contentsOf: buffer.prefix(count))
+        }
+
+        throw BoundedReadError.exceedsByteLimit
+    }
+
+    private static func currentPOSIXError() -> POSIXError {
+        POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
     }
 }
 

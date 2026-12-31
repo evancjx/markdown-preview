@@ -661,8 +661,7 @@ final class PreviewViewController: NSViewController, QLPreviewingController, WKN
         let baseDirectory = url.deletingLastPathComponent()
         let rewrite = InlineLocalAssets.rewriteRelativeImages(
             html: renderedHTML,
-            baseDirectory: baseDirectory,
-            reader: { try Data(contentsOf: $0) }
+            baseDirectory: baseDirectory
         )
 
         loadViewIfNeeded()
