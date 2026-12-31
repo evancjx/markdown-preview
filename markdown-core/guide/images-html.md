@@ -12,6 +12,15 @@ These came from the maintainer. Do not undo one without asking.
   sender of a link is a person that the reader knows. Animations (GIF)
   are to move, as a step of this work (done, see `TIMELINE.md`); an HTML
   `<img>` comes with raw HTML.
+- **Web pictures load near the view and within one document's budget**
+  (2026-12-29). Estimating the rest of the document does not ask for its
+  pictures; layout asks when it reaches their blocks. A document admits
+  its first 50 unique web addresses and 384 MiB of response bodies. Six
+  requests run at once, no request reads more than 64 MiB or 30 seconds,
+  and a continuous batch starts no request after 30 seconds. A later
+  scroll can start another batch while the document still has address
+  and byte budget. Files and `data:` pictures do not spend the web
+  budget.
 - **A block of HTML shows as its source at the caret** (2026-11-30).
   The maintainer first chose "the same as Read mode, the text typed in
   place, the tags not shown", saw it, and changed it the same day:

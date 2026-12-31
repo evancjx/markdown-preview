@@ -20,6 +20,11 @@ nonisolated enum WebPictureDownload {
         let isDrawing: Bool
     }
 
+    struct Outcome: Sendable {
+        let loaded: Loaded?
+        let bytesRead: Int
+    }
+
     /// A picture of the web larger than this is not loaded: the page
     /// shows its box.
     static let largest = 64 * 1024 * 1024
@@ -32,6 +37,7 @@ nonisolated enum WebPictureDownload {
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
         configuration.timeoutIntervalForRequest = 30
+        configuration.timeoutIntervalForResource = 30
         // On the disk only: the store keeps what it uses in memory.
         configuration.urlCache = URLCache(memoryCapacity: 0, diskCapacity: 256 * 1024 * 1024,
                                           directory: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)
@@ -43,25 +49,34 @@ nonisolated enum WebPictureDownload {
     /// bytes. `nil` for a load that failed, an answer that is no
     /// success, and a picture that is too large; the body of such an
     /// answer is not read.
-    static func load(_ url: URL, first limit: Int? = nil) async -> Loaded? {
+    static func load(_ url: URL, first limit: Int?, upTo maximum: Int) async -> Outcome {
+        let maximum = min(max(maximum, 0), largest)
+        guard maximum > 0 else { return Outcome(loaded: nil, bytesRead: 0) }
         var request = URLRequest(url: url)
         if let limit { request.setValue("bytes=0-\(limit - 1)", forHTTPHeaderField: "Range") }
-        guard let (bytes, response) = try? await session.bytes(for: request) else { return nil }
+        guard let (bytes, response) = try? await session.bytes(for: request) else {
+            return Outcome(loaded: nil, bytesRead: 0)
+        }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 200
-        guard (200..<300).contains(status), response.expectedContentLength <= Int64(largest) else { return nil }
+        guard (200..<300).contains(status),
+              response.expectedContentLength < 0 || response.expectedContentLength <= Int64(maximum) else {
+            return Outcome(loaded: nil, bytesRead: 0)
+        }
         var data = Data()
-        data.reserveCapacity(max(0, min(Int(response.expectedContentLength), largest)))
+        data.reserveCapacity(max(0, min(Int(response.expectedContentLength), maximum)))
         do {
             for try await byte in bytes {
+                guard data.count < maximum else { return Outcome(loaded: nil, bytesRead: data.count + 1) }
                 data.append(byte)
-                if data.count > largest { return nil }
             }
         } catch {
-            return nil
+            return Outcome(loaded: nil, bytesRead: data.count)
         }
-        guard !data.isEmpty else { return nil }
+        guard !data.isEmpty else { return Outcome(loaded: nil, bytesRead: 0) }
         // 206: the server gave the part that was asked for.
-        return Loaded(data: data, whole: status != 206, isDrawing: response.mimeType?.lowercased() == "image/svg+xml")
+        let loaded = Loaded(data: data, whole: status != 206,
+                            isDrawing: response.mimeType?.lowercased() == "image/svg+xml")
+        return Outcome(loaded: loaded, bytesRead: data.count)
     }
 }
 
@@ -71,7 +86,7 @@ nonisolated enum WebPictureDownload {
 /// names the load for `cancel`, which stops a load that no page waits
 /// for (the reader went to the next preview).
 @objc nonisolated protocol WebPictureService {
-    func download(_ address: String, first limit: Int, request: String,
-                  reply: @escaping @Sendable (Data?, Bool, Bool) -> Void)
+    func download(_ address: String, first limit: Int, maximum: Int, request: String,
+                  reply: @escaping @Sendable (Data?, Bool, Bool, Int) -> Void)
     func cancel(_ request: String)
 }

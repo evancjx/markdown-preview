@@ -1070,7 +1070,9 @@ final class NativeRendererView: NSView {
     /// Loads a picture of the web: all of it, or its first bytes. A host
     /// with no network of its own gives another way (the service of a
     /// Quick Look preview). Set before the document is opened.
-    var webPictureLoader: NativeImageStore.WebLoader = WebPictureDownload.load {
+    var webPictureLoader: NativeImageStore.WebLoader = {
+        await WebPictureDownload.load($0, first: $1, upTo: $2)
+    } {
         didSet { imagesAreOfAnotherFolder = true }
     }
 

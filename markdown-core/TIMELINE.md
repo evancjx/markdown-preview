@@ -2676,3 +2676,10 @@ not rewrite the history.
 - **2026-12-27** — A host on Linux that is not in Odin can make fonts for its
   style (`mdcore_font_create`), for the Qt app in `linux/`. A range for
   `mdcore_select_range` can go backwards, for a Shift-click before the caret.
+- **2026-12-29** — A document no longer asks for every web picture while
+  estimating blocks outside the layout window. The native image store admits
+  at most 50 web addresses and 384 MiB of response bodies per document, keeps
+  the six-request gate, and stops admitting work after 30 seconds of a
+  continuous batch. The app and Quick Look service apply the same per-response
+  byte limit and 30-second resource timeout. Local and `data:` pictures keep
+  their existing path.
