@@ -288,9 +288,16 @@ actor NativeImageStore {
 
         /// The form of an SVG drawing: the core's own, for a file that
         /// the core draws (one with an animation, which the system draws
-        /// with no animation and wrong); the system's for each other.
+        /// with no animation and wrong); the system's for an unsupported
+        /// drawing that is safe to give another decoder.
         private static func drawingForm(_ data: Data) -> Form? {
-            if let vector = NativeVectorDrawings.open?(data) { return .vector(vector) }
+            if let open = NativeVectorDrawings.open {
+                switch open(data) {
+                case .opened(let vector): return .vector(vector)
+                case .unsupported: break
+                case .rejected: return nil
+                }
+            }
             return drawing(data).map { .drawing($0) }
         }
 
@@ -547,7 +554,7 @@ actor NativeImageStore {
     }
 }
 
-/// An SVG drawing that the core draws itself (`mdcore_svg_open`): one
+/// An SVG drawing that the core draws itself (`mdcore_svg_open_image`): one
 /// with an animation in it, of the kind that an export tool writes. The
 /// store reads no core: the app gives it the way to open one, so the
 /// tests of the store, which have no core, use the system for each SVG.
@@ -564,9 +571,14 @@ nonisolated protocol NativeVectorDrawing: AnyObject, Sendable {
     func draw(time: Double, width: Int, height: Int) -> Data?
 }
 
+nonisolated enum NativeVectorDrawingOpen: Sendable {
+    case opened(NativeVectorDrawing)
+    case unsupported
+    case rejected
+}
+
 nonisolated enum NativeVectorDrawings {
-    /// Opens the bytes of an SVG as a drawing of the core; `nil` for a
-    /// file that the core does not draw. Set one time, when the app
-    /// starts its first native page.
-    nonisolated(unsafe) static var open: (@Sendable (Data) -> NativeVectorDrawing?)?
+    /// Opens the bytes of an SVG as a drawing of the core. Set one time,
+    /// when the app starts its first native page.
+    nonisolated(unsafe) static var open: (@Sendable (Data) -> NativeVectorDrawingOpen)?
 }

@@ -2676,3 +2676,8 @@ not rewrite the history.
 - **2026-12-27** — A host on Linux that is not in Odin can make fonts for its
   style (`mdcore_font_create`), for the Qt app in `linux/`. A range for
   `mdcore_select_range` can go backwards, for a Shift-click before the caret.
+- **2026-12-29** — An SVG has at most 64 elements on one path from its root.
+  `svg.open` checks the parsed tree before the recursive style, validation,
+  text, and drawing passes. An over-depth image is rejected without trying
+  the system SVG decoder in the same process; other unsupported SVG still
+  uses that fallback.

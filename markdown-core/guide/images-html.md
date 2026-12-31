@@ -65,6 +65,13 @@ These came from the maintainer. Do not undo one without asking.
   preview panel, and the pointer over a picture is the arrow (the
   maintainer asked for the two).
 
+## Limits
+
+An SVG can have at most 64 elements on one path from its root. The core
+checks the parsed tree before its recursive style, validation, text, and
+drawing passes. The host does not give an over-depth drawing to the system
+decoder; an in-depth SVG with an unsupported feature still goes there.
+
 ## Open work
 
 - **Pictures of the web, the open parts** (from the review of the first
