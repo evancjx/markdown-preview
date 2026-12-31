@@ -234,16 +234,17 @@ the cron and lifecycle rule below, which KV's TTL would have replaced.
   (create, update, delete) and 300 reads per minute. Log nothing beyond what
   Cloudflare already logs; never log request bodies or the `Authorization`
   header.
-- Daily upload quota: a Durable Object (`src/upload-quota.ts`) counts the
-  bytes that all IPs together upload each UTC day, creates and updates
-  alike. An update counts its full size, because it also renews the link's
-  expiry: every object then lives on bytes counted in the last 30 days. Past
-  `DAILY_UPLOAD_BYTES` (5 GB) uploads answer `503 {"error":"quota_exceeded"}`
-  until the next day. A 30-day link spans at most 31 UTC days, so live links
-  hold at most 31 × 5 GB (155 GB), plus expired ones until a read or the
-  daily purge deletes them. The trade-off:
-  an abuser who reaches the quota stops new links for everyone until
-  midnight UTC.
+- Daily upload quotas: Durable Objects (`src/upload-quota.ts`) count each
+  client's bytes and all uploaded bytes each UTC day, with creates and updates
+  alike. A client IP may upload 100 MB; further uploads answer
+  `429 {"error":"rate_limited"}` without consuming the shared allowance.
+  Anonymous creates may consume the first 4 GB of the 5 GB shared ceiling,
+  reserving the final 1 GB for owner-authenticated updates. Past the applicable
+  shared ceiling, uploads answer `503 {"error":"quota_exceeded"}` until the
+  next day. An update counts its full size because it also renews the link's
+  expiry: every object then lives on bytes counted in the last 30 days. A
+  30-day link spans at most 31 UTC days, so live links hold at most 31 × 5 GB
+  (155 GB), plus expired ones until a read or the daily purge deletes them.
 - No CORS on write routes. `GET` needs CORS only if the viewer is on another
   origin (phase 2 decision).
 
