@@ -418,6 +418,7 @@ actor NativeImageStore {
         /// does not move, and shows its first picture at the size of
         /// its place, as a picture that is none.
         private static let mostAnimatedPixels = 4096 * 4096
+        private static let mostAnimatedFrames = 1_000
 
         /// `nil` for a file with one picture, for a file with many that
         /// is no animation (the pages of a TIFF, the sizes of an icon),
@@ -425,7 +426,7 @@ actor NativeImageStore {
         private lazy var timing: Timing? = {
             guard case .pixels(let source) = form else { return nil }
             let frames = CGImageSourceGetCount(source)
-            guard frames > 1, let size = Self.size(of: source),
+            guard frames > 1, frames <= Self.mostAnimatedFrames, let size = Self.size(of: source),
                   size.width * size.height <= Double(Self.mostAnimatedPixels), let file = CGImageSourceCopyProperties(source, nil) as? [CFString: Any],
                   let keys = Self.animated.first(where: { file[$0.format] != nil }) else { return nil }
             var delays: [Double] = []
