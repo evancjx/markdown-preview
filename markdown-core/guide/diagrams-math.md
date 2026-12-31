@@ -89,6 +89,11 @@ These came from the maintainer. Do not undo one without asking.
   font (`svg.draw`), as the page text and the web page draw text: each
   SVG that the core draws has that, an SVG image of the host
   (`mdcore_svg_draw`) too.
+- **A Gantt chart schedules at most 10,000 day steps** (2026-12-31).
+  The limit is shared by every task and every dependency-resolution pass
+  in one schedule, and stops before the date conversion of the next day.
+  A chart at the limit keeps its exclusions and schedule; a chart over it
+  gets a limit error instead of making the figure thread walk every day.
 - **The layout of a formula of math is a library, not code of the
   core** (2026-12-01). The maintainer wanted formulas with no web view
   ("im trying to avoid webview") and has readers who are students
