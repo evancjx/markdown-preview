@@ -1859,9 +1859,12 @@ long mdcore_source_at(void *ctx, double x, double y);
 // an SVG and draws such a file wrong. This is a part of SVG:
 // mdcore_svg_open gives null for a file with something that the core
 // does not draw (text, styles, an arc), and for what is no SVG; the host
-// draws that file in its own way. These calls need no mdcore context. A
-// drawing is used by one thread at a time.
+// draws that file in its own way. mdcore_svg_open_image also sets
+// refuse_fallback for a drawing that is unsafe to give another in-process
+// decoder. These calls need no mdcore context. A drawing is used by one
+// thread at a time.
 void *mdcore_svg_open(const void *bytes, long length);
+void *mdcore_svg_open_image(const void *bytes, long length, bool *refuse_fallback);
 
 // The size of a drawing in points, how long its animation is in seconds
 // (0 for a drawing that does not move), and if the animation starts

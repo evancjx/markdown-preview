@@ -6991,11 +6991,19 @@ front_rows_copy :: proc(ctx: ^Ctx) {
 // See the header: an SVG drawing that the core draws itself.
 @(export)
 mdcore_svg_open :: proc "c" (bytes: [^]u8, length: c.long) -> rawptr {
+	return mdcore_svg_open_image(bytes, length, nil)
+}
+
+@(export)
+mdcore_svg_open_image :: proc "c" (bytes: [^]u8, length: c.long, refuse_fallback: ^bool) -> rawptr {
 	context = runtime.default_context()
+	if refuse_fallback != nil {
+		refuse_fallback^ = false
+	}
 	if bytes == nil || length <= 0 {
 		return nil
 	}
-	drawing, ok := svg.open(bytes[:length])
+	drawing, ok := svg.open(bytes[:length], refuse_fallback = refuse_fallback)
 	return ok ? rawptr(drawing) : nil
 }
 
