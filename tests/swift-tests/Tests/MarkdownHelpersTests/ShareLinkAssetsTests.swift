@@ -138,6 +138,46 @@ final class ShareLinkAssetsTests: XCTestCase {
         XCTAssertEqual(assets.map(\.source), ["http://example.com/a.png"])
     }
 
+    func testRejectsPrivateAndReservedShareImageAddresses() {
+        let addresses = [
+            "0.0.0.0", "10.0.0.1", "100.64.0.1", "127.0.0.1", "169.254.1.1",
+            "172.16.0.1", "192.0.0.1", "192.0.2.1", "192.88.99.1", "192.168.0.1",
+            "198.18.0.1", "198.51.100.1", "203.0.113.1", "224.0.0.1", "240.0.0.1",
+            "::", "::1", "::ffff:127.0.0.1", "64:ff9b::10.0.0.1", "64:ff9b:1::1",
+            "100::1", "2001::1", "2001:db8::1", "2002::1", "3fff::1", "fc00::1",
+            "fe80::1", "fec0::1", "ff00::1",
+        ]
+        for address in addresses {
+            XCTAssertFalse(ShareLinkWebAddress.isPublicIPAddress(address), address)
+        }
+    }
+
+    func testAllowsPublicShareImageAddresses() {
+        for address in ["1.1.1.1", "8.8.8.8", "93.184.216.34",
+                        "2001:4860:4860::8888", "2606:4700:4700::1111"] {
+            XCTAssertTrue(ShareLinkWebAddress.isPublicIPAddress(address), address)
+        }
+    }
+
+    func testRejectsLocalNamesUnsafeSchemesAndMixedDNSAnswers() throws {
+        let publicAddress = "93.184.216.34"
+        for host in ["localhost", "preview.local", "router.internal", "device.home.arpa", "intranet"] {
+            let url = try XCTUnwrap(URL(string: "https://\(host)/image.png"))
+            XCTAssertFalse(ShareLinkWebAddress.isPublic(url) { _ in [publicAddress] }, host)
+        }
+        let publicURL = try XCTUnwrap(URL(string: "https://images.example.com/image.png"))
+        XCTAssertFalse(ShareLinkWebAddress.isPublic(publicURL) { _ in [publicAddress, "10.0.0.1"] })
+        XCTAssertTrue(ShareLinkWebAddress.isPublic(publicURL) { _ in [publicAddress] })
+        let insecureURL = try XCTUnwrap(URL(string: "http://images.example.com/image.png"))
+        XCTAssertFalse(ShareLinkWebAddress.isPublic(insecureURL) { _ in [publicAddress] })
+    }
+
+    func testRejectsAnyNonPublicConnectedPeer() {
+        XCTAssertTrue(ShareLinkWebAddress.arePublic(["93.184.216.34", "2606:4700:4700::1111"]))
+        XCTAssertFalse(ShareLinkWebAddress.arePublic(["93.184.216.34", "127.0.0.1"]))
+        XCTAssertFalse(ShareLinkWebAddress.arePublic([nil]))
+    }
+
     func testListsAtMostFiftyWebImages() {
         let html = (1...60).map { #"<img src="https://example.com/\#($0).png">"# }.joined()
         let sources = ShareLinkAssets.webImageSources(articleHTML: html)
@@ -154,6 +194,7 @@ final class ShareLinkAssetsTests: XCTestCase {
             "https://example.com/photo.jpg",
             "https://example.com/huge.png",
             "https://example.com/error.png",
+            "https://example.com/fake.png",
         ], takenPaths: ["web/1.png"]) { url in
             let (status, type, data): (Int, String, Data) = switch url.lastPathComponent {
             case "ok.png": (200, "image/png", png)
@@ -161,7 +202,8 @@ final class ShareLinkAssetsTests: XCTestCase {
             case "page": (200, "text/html", Data("<html>".utf8))
             // An error page for a .png address: the extension must not make it an image.
             case "error.png": (200, "text/html", Data("<html>".utf8))
-            case "photo.jpg": (200, "application/octet-stream", Data([0xFF, 0xD8]))
+            case "photo.jpg": (200, "application/octet-stream", Data([0xFF, 0xD8, 0xFF]))
+            case "fake.png": (200, "application/octet-stream", Data("plain text".utf8))
             default: (200, "image/png", Data(count: ShareLinkAssets.maxWebImageBytes + 1))
             }
             let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1",

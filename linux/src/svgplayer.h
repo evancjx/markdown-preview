@@ -20,7 +20,7 @@ public:
     qint64 held() const { return 2 * m_last.sizeInBytes() + m_bytes; }
 
 private:
-    QFuture<QByteArray> drawn(int index);
+    QFuture<QByteArray> drawn(int index, bool required);
 
     SvgMotion m_motion;
     QHash<int, QFuture<QByteArray>> m_frames;

@@ -12,6 +12,7 @@ class PictureReader {
 public:
     PictureReader(const QString &path, const QByteArray &bytes);
 
+    static QSize limitedSize(QSize size);
     QSize size();
     bool vector();
     PictureFrame read(QSize size, int index);

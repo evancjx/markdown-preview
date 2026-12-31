@@ -1,15 +1,29 @@
 import XCTest
+import Darwin
 @testable import QuickLookHelpers
 
 final class InlineLocalAssetsTests: XCTestCase {
 
     private let baseDir = URL(fileURLWithPath: "/tmp/qltest-fixture/", isDirectory: true)
 
-    private func reader(_ files: [String: Data]) -> (URL) throws -> Data {
-        return { url in
-            if let data = files[url.path] { return data }
+    private func reader(_ files: [String: Data]) -> (URL, Int) throws -> Data {
+        let resolvedFiles = Dictionary(uniqueKeysWithValues: files.map { path, data in
+            (URL(fileURLWithPath: path).resolvingSymlinksInPath().path, data)
+        })
+        return { url, byteLimit in
+            if let data = resolvedFiles[url.path] {
+                return Data(data.prefix(byteLimit + 1))
+            }
             throw CocoaError(.fileReadNoSuchFile)
         }
+    }
+
+    private func temporaryDirectory() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        return directory
     }
 
     private let red = Data([0xDE, 0xAD, 0xBE, 0xEF])
@@ -72,7 +86,7 @@ final class InlineLocalAssetsTests: XCTestCase {
         let result = InlineLocalAssets.rewriteRelativeImages(
             html: html,
             baseDirectory: baseDir,
-            reader: { _ in XCTFail("reader must not be called"); return Data() }
+            reader: { _, _ in XCTFail("reader must not be called"); return Data() }
         )
         XCTAssertEqual(result.html, html)
         XCTAssertTrue(result.attachments.isEmpty)
@@ -83,7 +97,7 @@ final class InlineLocalAssetsTests: XCTestCase {
         let result = InlineLocalAssets.rewriteRelativeImages(
             html: html,
             baseDirectory: baseDir,
-            reader: { _ in XCTFail(); return Data() }
+            reader: { _, _ in XCTFail(); return Data() }
         )
         XCTAssertEqual(result.html, html)
     }
@@ -93,7 +107,7 @@ final class InlineLocalAssetsTests: XCTestCase {
         let result = InlineLocalAssets.rewriteRelativeImages(
             html: html,
             baseDirectory: baseDir,
-            reader: { _ in XCTFail(); return Data() }
+            reader: { _, _ in XCTFail(); return Data() }
         )
         XCTAssertEqual(result.html, html)
     }
@@ -103,7 +117,7 @@ final class InlineLocalAssetsTests: XCTestCase {
         let result = InlineLocalAssets.rewriteRelativeImages(
             html: html,
             baseDirectory: baseDir,
-            reader: { _ in XCTFail(); return Data() }
+            reader: { _, _ in XCTFail(); return Data() }
         )
         XCTAssertEqual(result.html, html)
     }
@@ -113,7 +127,7 @@ final class InlineLocalAssetsTests: XCTestCase {
         let result = InlineLocalAssets.rewriteRelativeImages(
             html: html,
             baseDirectory: baseDir,
-            reader: { _ in XCTFail("reader must not be called for //host refs"); return Data() }
+            reader: { _, _ in XCTFail("reader must not be called for //host refs"); return Data() }
         )
         XCTAssertEqual(result.html, html)
     }
@@ -195,7 +209,7 @@ final class InlineLocalAssetsTests: XCTestCase {
         let result = InlineLocalAssets.rewriteRelativeImages(
             html: html,
             baseDirectory: baseDir,
-            reader: { _ in XCTFail("reader must not be called for non-images outside the folder"); return Data() }
+            reader: { _, _ in XCTFail("reader must not be called for non-images outside the folder"); return Data() }
         )
         XCTAssertEqual(result.html, html)
         XCTAssertTrue(result.attachments.isEmpty)
@@ -206,7 +220,7 @@ final class InlineLocalAssetsTests: XCTestCase {
         let result = InlineLocalAssets.rewriteRelativeImages(
             html: html,
             baseDirectory: baseDir,
-            reader: { _ in XCTFail("reader must not be called for encoded absolute path"); return Data() }
+            reader: { _, _ in XCTFail("reader must not be called for encoded absolute path"); return Data() }
         )
         XCTAssertEqual(result.html, html)
         XCTAssertTrue(result.attachments.isEmpty)
@@ -217,7 +231,7 @@ final class InlineLocalAssetsTests: XCTestCase {
         let result = InlineLocalAssets.rewriteRelativeImages(
             html: html,
             baseDirectory: baseDir,
-            reader: { _ in XCTFail("reader must not be called for encoded URL scheme"); return Data() }
+            reader: { _, _ in XCTFail("reader must not be called for encoded URL scheme"); return Data() }
         )
         XCTAssertEqual(result.html, html)
         XCTAssertTrue(result.attachments.isEmpty)
@@ -367,7 +381,7 @@ final class InlineLocalAssetsTests: XCTestCase {
         let result = InlineLocalAssets.rewriteRelativeImages(
             html: html,
             baseDirectory: baseDir,
-            reader: { _ in XCTFail("reader must not be called for a non-image outside the folder"); return Data() }
+            reader: { _, _ in XCTFail("reader must not be called for a non-image outside the folder"); return Data() }
         )
         XCTAssertEqual(result.html, html)
         XCTAssertTrue(result.attachments.isEmpty)
@@ -386,6 +400,57 @@ final class InlineLocalAssetsTests: XCTestCase {
         XCTAssertTrue(result.attachments.isEmpty)
     }
 
+    func testDefaultReaderEmbedsRegularFile() throws {
+        let directory = try temporaryDirectory()
+        try red.write(to: directory.appendingPathComponent("picture.png"))
+
+        let result = InlineLocalAssets.rewriteRelativeImages(
+            html: #"<img src="picture.png">"#,
+            baseDirectory: directory
+        )
+
+        XCTAssertEqual(result.attachments.values.first?.data, red)
+        XCTAssertTrue(result.html.contains("src=\"cid:"))
+    }
+
+    func testDefaultReaderRejectsOutsideSymlinkTarget() throws {
+        let root = try temporaryDirectory()
+        let directory = root.appendingPathComponent("document", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let outside = root.appendingPathComponent("secret.txt")
+        try Data("secret".utf8).write(to: outside)
+        try FileManager.default.createSymbolicLink(
+            at: directory.appendingPathComponent("picture.png"),
+            withDestinationURL: outside
+        )
+        let html = #"<img src="picture.png">"#
+
+        let result = InlineLocalAssets.rewriteRelativeImages(
+            html: html,
+            baseDirectory: directory
+        )
+
+        XCTAssertEqual(result.html, html)
+        XCTAssertTrue(result.attachments.isEmpty)
+    }
+
+    func testDefaultReaderRejectsNamedPipe() throws {
+        let directory = try temporaryDirectory()
+        let pipe = directory.appendingPathComponent("picture.png")
+        guard Darwin.mkfifo(pipe.path, mode_t(S_IRUSR | S_IWUSR)) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        let html = #"<img src="picture.png">"#
+
+        let result = InlineLocalAssets.rewriteRelativeImages(
+            html: html,
+            baseDirectory: directory
+        )
+
+        XCTAssertEqual(result.html, html)
+        XCTAssertTrue(result.attachments.isEmpty)
+    }
+
     // MARK: - Budgets
 
     func testPerImageByteCapSkipsOversizedAsset() {
@@ -400,6 +465,40 @@ final class InlineLocalAssetsTests: XCTestCase {
         )
         XCTAssertEqual(result.html, html)
         XCTAssertTrue(result.attachments.isEmpty)
+    }
+
+    func testDefaultReaderSkipsOversizedAsset() throws {
+        let directory = try temporaryDirectory()
+        let big = Data(repeating: 0xAA, count: 10_000)
+        try big.write(to: directory.appendingPathComponent("big.png"))
+        let html = #"<img src="big.png">"#
+
+        let result = InlineLocalAssets.rewriteRelativeImages(
+            html: html,
+            baseDirectory: directory,
+            perImageByteCap: 1_000,
+            cumulativeByteCap: 1_000_000
+        )
+
+        XCTAssertEqual(result.html, html)
+        XCTAssertTrue(result.attachments.isEmpty)
+    }
+
+    func testReaderReceivesRemainingByteCap() {
+        var byteLimits: [Int] = []
+        let result = InlineLocalAssets.rewriteRelativeImages(
+            html: #"<img src="a.png"><img src="b.png">"#,
+            baseDirectory: baseDir,
+            reader: { _, byteLimit in
+                byteLimits.append(byteLimit)
+                return self.red
+            },
+            perImageByteCap: 10,
+            cumulativeByteCap: 6
+        )
+
+        XCTAssertEqual(byteLimits, [6, 2])
+        XCTAssertEqual(result.attachments.count, 1)
     }
 
     func testCumulativeByteCapStopsEmbedding() {

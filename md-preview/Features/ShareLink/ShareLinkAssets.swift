@@ -8,6 +8,7 @@
 //  exercise it without a GUI host.
 //
 
+import Darwin
 import Foundation
 
 nonisolated enum ShareLinkAssets {
@@ -167,31 +168,16 @@ nonisolated enum ShareLinkAssets {
         let (data, response) = fetched
         guard (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
               !data.isEmpty, data.count <= maxWebImageBytes,
-              let type = webImageType(response: response, url: url),
+              let type = webImageType(response: response, url: url, data: data),
               let fileExtension = extensionForType[type]
         else { return nil }
         return .init(path: "\(path).\(fileExtension)", type: type, data: data, source: source)
     }
 
-
-    /// No cookies, no cache, 20 seconds in all for each image.
-    private static let webImageSession = ShareLinkClient.makeSession(resourceTimeout: 20)
-
     /// One image from the web. It reads no body for an error status, and
     /// stops reading as soon as the image is larger than any share can carry.
     @Sendable static func fetchWebImage(_ url: URL) async throws -> (Data, URLResponse) {
-        let (bytes, response) = try await webImageSession.bytes(from: url)
-        if let status = (response as? HTTPURLResponse)?.statusCode, !(200..<300).contains(status) {
-            throw URLError(.badServerResponse)
-        }
-        guard response.expectedContentLength <= maxWebImageBytes else { throw URLError(.dataLengthExceedsMaximum) }
-        var data = Data()
-        data.reserveCapacity(max(0, Int(response.expectedContentLength)))
-        for try await byte in bytes {
-            data.append(byte)
-            if data.count > maxWebImageBytes { throw URLError(.dataLengthExceedsMaximum) }
-        }
-        return (data, response)
+        try await ShareLinkWebImageLoader().load(url)
     }
 
     /// Server types that say nothing about the content.
@@ -200,10 +186,21 @@ nonisolated enum ShareLinkAssets {
     /// The image's type from the server, or from its address's extension
     /// when the server gives none or a generic one; nil otherwise, so an
     /// error page served for a .png address is not taken for an image.
-    private static func webImageType(response: URLResponse, url: URL) -> String? {
+    private static func webImageType(response: URLResponse, url: URL, data: Data) -> String? {
         let type = response.mimeType?.lowercased() ?? ""
         if SharePayload.allowedAssetTypes.contains(type) { return type }
-        return genericTypes.contains(type) ? mediaTypes[url.pathExtension.lowercased()] : nil
+        guard genericTypes.contains(type), let inferred = mediaTypes[url.pathExtension.lowercased()] else {
+            return nil
+        }
+        let matches: Bool = switch inferred {
+        case "image/jpeg": data.starts(with: [0xff, 0xd8, 0xff])
+        case "image/png": data.starts(with: [137, 80, 78, 71, 13, 10, 26, 10])
+        case "image/gif": data.starts(with: "GIF87a".utf8) || data.starts(with: "GIF89a".utf8)
+        case "image/webp": data.starts(with: "RIFF".utf8) && data.dropFirst(8).starts(with: "WEBP".utf8)
+        case "image/avif": data.dropFirst(4).starts(with: "ftypavif".utf8) || data.dropFirst(4).starts(with: "ftypavis".utf8)
+        default: false
+        }
+        return matches ? inferred : nil
     }
 
     /// The `src` of each image the preview shows, as written in the HTML.
@@ -274,5 +271,258 @@ nonisolated enum ShareLinkAssets {
             if let replacement { result.replaceCharacters(in: match.range, with: replacement) }
         }
         return result as String
+    }
+}
+
+nonisolated enum ShareLinkWebAddress {
+    private enum IPAddress {
+        case v4([UInt8])
+        case v6([UInt8])
+
+        init?(_ text: String) {
+            var v4 = in_addr()
+            if text.withCString({ inet_pton(AF_INET, $0, &v4) }) == 1 {
+                self = .v4(withUnsafeBytes(of: v4) { Array($0) })
+                return
+            }
+            var v6 = in6_addr()
+            if text.withCString({ inet_pton(AF_INET6, $0, &v6) }) == 1 {
+                self = .v6(withUnsafeBytes(of: v6) { Array($0) })
+                return
+            }
+            return nil
+        }
+
+        var isPublic: Bool {
+            switch self {
+            case .v4(let bytes):
+                guard bytes.count == 4 else { return false }
+                let first = bytes[0]
+                let second = bytes[1]
+                let third = bytes[2]
+                if first == 0 || first == 10 || first == 127 || first >= 224 { return false }
+                if first == 100 && (64...127).contains(second) { return false }
+                if first == 169 && second == 254 { return false }
+                if first == 172 && (16...31).contains(second) { return false }
+                if first == 192 && second == 0 && (third == 0 || third == 2) { return false }
+                if first == 192 && second == 88 && third == 99 { return false }
+                if first == 192 && second == 168 { return false }
+                if first == 198 && (second == 18 || second == 19) { return false }
+                if first == 198 && second == 51 && third == 100 { return false }
+                if first == 203 && second == 0 && third == 113 { return false }
+                return true
+            case .v6(let bytes):
+                guard bytes.count == 16 else { return false }
+                if bytes.prefix(10).allSatisfy({ $0 == 0 }), bytes[10] == 0xff, bytes[11] == 0xff {
+                    return IPAddress.v4(Array(bytes.suffix(4))).isPublic
+                }
+                let nat64 = [0x00, 0x64, 0xff, 0x9b] + [UInt8](repeating: 0, count: 8)
+                if bytes.prefix(12).elementsEqual(nat64) {
+                    return IPAddress.v4(Array(bytes.suffix(4))).isPublic
+                }
+                if bytes.prefix(6).elementsEqual([0x00, 0x64, 0xff, 0x9b, 0x00, 0x01]) { return false }
+                guard bytes[0] & 0xe0 == 0x20 else { return false }
+                if bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] < 0x02 { return false }
+                if bytes.prefix(4).elementsEqual([0x20, 0x01, 0x0d, 0xb8]) { return false }
+                if bytes[0] == 0x20 && bytes[1] == 0x02 { return false }
+                if bytes[0] == 0x3f && bytes[1] & 0xf0 == 0xf0 { return false }
+                return true
+            }
+        }
+    }
+
+    static func isPublicIPAddress(_ address: String) -> Bool {
+        IPAddress(address)?.isPublic == true
+    }
+
+    static func arePublic(_ addresses: [String?]) -> Bool {
+        !addresses.isEmpty && addresses.allSatisfy { $0.map(isPublicIPAddress) == true }
+    }
+
+    static func isPublic(_ url: URL) -> Bool {
+        isPublic(url, resolver: resolvedAddresses)
+    }
+
+    static func isPublic(_ url: URL, resolver: @Sendable (String) -> [String]?) -> Bool {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.scheme?.lowercased() == "https",
+              components.user == nil, components.password == nil,
+              var host = components.host?.lowercased(), !host.isEmpty
+        else { return false }
+        while host.hasSuffix(".") { host.removeLast() }
+        guard !host.isEmpty else { return false }
+        let localNames = ["localhost", "local", "internal", "home.arpa"]
+        guard !localNames.contains(where: { host == $0 || host.hasSuffix(".\($0)") }) else { return false }
+        guard IPAddress(host) != nil || host.contains(".") else { return false }
+        guard let addresses = resolver(host), !addresses.isEmpty else { return false }
+        return addresses.allSatisfy(isPublicIPAddress)
+    }
+
+    private static func resolvedAddresses(_ host: String) -> [String]? {
+        var hints = addrinfo(
+            ai_flags: AI_ADDRCONFIG,
+            ai_family: AF_UNSPEC,
+            ai_socktype: SOCK_STREAM,
+            ai_protocol: IPPROTO_TCP,
+            ai_addrlen: 0,
+            ai_canonname: nil,
+            ai_addr: nil,
+            ai_next: nil)
+        var result: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(host, nil, &hints, &result) == 0, let first = result else { return nil }
+        defer { freeaddrinfo(first) }
+        var addresses: [String] = []
+        var current: UnsafeMutablePointer<addrinfo>? = first
+        while let item = current {
+            if let address = item.pointee.ai_addr {
+                var buffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                if getnameinfo(address, item.pointee.ai_addrlen, &buffer, socklen_t(buffer.count),
+                               nil, 0, NI_NUMERICHOST) == 0 {
+                    addresses.append(String(cString: buffer))
+                }
+            }
+            current = item.pointee.ai_next
+        }
+        return addresses.isEmpty ? nil : addresses
+    }
+}
+
+private nonisolated final class ShareLinkWebImageLoader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var session: URLSession?
+    private var continuation: CheckedContinuation<(Data, URLResponse), any Error>?
+    private var response: URLResponse?
+    private var received = Data()
+    private var failure: URLError?
+    private var connectionsArePublic: Bool?
+    private var cancelled = false
+
+    func load(_ url: URL) async throws -> (Data, URLResponse) {
+        guard ShareLinkWebAddress.isPublic(url) else { throw URLError(.unsupportedURL) }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let configuration = URLSessionConfiguration.ephemeral
+                configuration.httpCookieStorage = nil
+                configuration.urlCache = nil
+                configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+                configuration.timeoutIntervalForRequest = 30
+                configuration.timeoutIntervalForResource = 20
+                let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+                let task = session.dataTask(with: url)
+                let start = lock.withLock {
+                    guard !cancelled else { return false }
+                    self.session = session
+                    self.continuation = continuation
+                    return true
+                }
+                guard start else {
+                    session.invalidateAndCancel()
+                    continuation.resume(throwing: URLError(.cancelled))
+                    return
+                }
+                task.resume()
+            }
+        } onCancel: {
+            self.cancel()
+        }
+    }
+
+    private func cancel() {
+        let completion: (CheckedContinuation<(Data, URLResponse), any Error>, URLSession)? = lock.withLock {
+            cancelled = true
+            guard let continuation, let session else { return nil }
+            self.continuation = nil
+            self.session = nil
+            return (continuation, session)
+        }
+        guard let completion else { return }
+        completion.1.invalidateAndCancel()
+        completion.0.resume(throwing: URLError(.cancelled))
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        guard let url = request.url, ShareLinkWebAddress.isPublic(url) else {
+            lock.withLock { failure = failure ?? URLError(.unsupportedURL) }
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            lock.withLock { failure = failure ?? URLError(.badServerResponse) }
+            completionHandler(.cancel)
+            return
+        }
+        guard response.expectedContentLength <= ShareLinkAssets.maxWebImageBytes else {
+            lock.withLock { failure = failure ?? URLError(.dataLengthExceedsMaximum) }
+            completionHandler(.cancel)
+            return
+        }
+        let accept = lock.withLock {
+            guard failure == nil, !cancelled else { return false }
+            self.response = response
+            return true
+        }
+        completionHandler(accept ? .allow : .cancel)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        let tooLarge = lock.withLock {
+            guard failure == nil, !cancelled else { return true }
+            guard data.count <= ShareLinkAssets.maxWebImageBytes - received.count else {
+                failure = URLError(.dataLengthExceedsMaximum)
+                return true
+            }
+            received.append(data)
+            return false
+        }
+        if tooLarge { dataTask.cancel() }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    didFinishCollecting metrics: URLSessionTaskMetrics) {
+        let addresses = metrics.transactionMetrics.map { transaction in
+            transaction.isProxyConnection ? nil : transaction.remoteAddress
+        }
+        lock.withLock { connectionsArePublic = ShareLinkWebAddress.arePublic(addresses) }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    didCompleteWithError error: (any Error)?) {
+        let completion: (CheckedContinuation<(Data, URLResponse), any Error>, URLSession,
+                         Result<(Data, URLResponse), any Error>)? = lock.withLock {
+            guard let continuation, let session = self.session else { return nil }
+            self.continuation = nil
+            self.session = nil
+            let result: Result<(Data, URLResponse), any Error>
+            if let failure {
+                result = .failure(failure)
+            } else if let error {
+                result = .failure(error)
+            } else if connectionsArePublic != true {
+                result = .failure(URLError(.cannotConnectToHost))
+            } else if let response {
+                result = .success((received, response))
+            } else {
+                result = .failure(URLError(.badServerResponse))
+            }
+            return (continuation, session, result)
+        }
+        guard let completion else { return }
+        completion.1.finishTasksAndInvalidate()
+        completion.0.resume(with: completion.2)
     }
 }

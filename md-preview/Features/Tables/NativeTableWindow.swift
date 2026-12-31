@@ -21,7 +21,8 @@ final class NativeTableWindow: NSObject, NSWindowDelegate, NSMenuItemValidation 
     /// came from: a link of the table goes where it goes there. `sourceFrame`
     /// gives where the table is on the screen (`PreviewPanelWindow.setSource`).
     func present(markdown: String, title: String?, assetBaseURL: URL?, textZoom: CGFloat,
-                 documentURL: URL?, openMarkdownFile: ((URL, Bool) -> Bool)?, relativeTo parent: NSWindow?,
+                 documentURL: URL?, webPictureLoader: @escaping NativeImageStore.WebLoader,
+                 loadsWebImages: Bool, openMarkdownFile: ((URL, Bool) -> Bool)?, relativeTo parent: NSWindow?,
                  sourceFrame: (() -> NSRect?)? = nil) {
         guard !markdown.isEmpty else { return }
         let window: PreviewPanelWindow
@@ -55,6 +56,8 @@ final class NativeTableWindow: NSObject, NSWindowDelegate, NSMenuItemValidation 
         renderer.linkActivated = { [weak self] href, inNewTab in
             self?.openLink(href, inNewTab: inNewTab, assetBase: assetBaseURL, document: documentURL, openMarkdownFile: openMarkdownFile)
         }
+        renderer.webPictureLoader = webPictureLoader
+        renderer.loadsWebImages = loadsWebImages
         renderer.assetBaseURL = assetBaseURL
         // The theme and the reading settings of now (a new text size lays
         // out with them): a window that stays open does not follow a

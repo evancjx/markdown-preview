@@ -132,4 +132,21 @@ final class NativeImageStoreAnimationTests: XCTestCase {
         let pixels = try await pixels(of: address(gif(frames: 1)), frame: 2)
         XCTAssertNil(pixels.animation)
     }
+
+    func testAnAnimationAtTheFrameLimitStillMoves() async throws {
+        let animation = try await animation(of: address(gif(frames: 1_000)))
+        XCTAssertEqual(animation.frame, 0)
+    }
+
+    func testAFileOverTheFrameLimitShowsItsFirstPicture() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        try gif(frames: 1_001).write(to: folder.appendingPathComponent("many.gif"))
+        let store = NativeImageStore(assetBase: folder, loadsWebImages: false)
+        let loaded = await store.pixels(of: "many.gif", width: 16, height: 16, frame: 1)
+        let pixels = try XCTUnwrap(loaded)
+        XCTAssertNil(pixels.animation)
+        XCTAssertEqual(Array(pixels.bytes.prefix(4)), [0, 0, 255, 255])
+    }
 }

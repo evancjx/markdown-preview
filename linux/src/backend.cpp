@@ -4,15 +4,74 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QSaveFile>
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace {
 
 constexpr qint64 mostBytes = 64 * 1024 * 1024;
+constexpr qint64 blockBytes = 64 * 1024;
 
-QByteArray readText(QFile &file, bool &exact) {
-    const QByteArray bytes = file.readAll();
+enum class ReadResult { Done, TooLarge, Failed };
+
+QString systemError(int number) { return QString::fromLocal8Bit(std::strerror(number)); }
+
+ReadResult readText(const QString &path, QByteArray &text, bool &exact, QString &error) {
+    const QByteArray name = QFile::encodeName(path);
+    int descriptor;
+    do {
+        descriptor = ::open(name.constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    } while (descriptor < 0 && errno == EINTR);
+    if (descriptor < 0) {
+        error = systemError(errno);
+        return ReadResult::Failed;
+    }
+
+    struct stat status;
+    int inspected;
+    do {
+        inspected = ::fstat(descriptor, &status);
+    } while (inspected < 0 && errno == EINTR);
+    if (inspected < 0 || !S_ISREG(status.st_mode)) {
+        error = systemError(inspected < 0 ? errno : EINVAL);
+        ::close(descriptor);
+        return ReadResult::Failed;
+    }
+    if (status.st_size > mostBytes) {
+        error = systemError(EFBIG);
+        ::close(descriptor);
+        return ReadResult::TooLarge;
+    }
+
+    QFile file;
+    if (!file.open(descriptor, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
+        error = file.errorString();
+        ::close(descriptor);
+        return ReadResult::Failed;
+    }
+
+    QByteArray bytes;
+    while (bytes.size() <= mostBytes) {
+        const QByteArray block = file.read(qMin(blockBytes, mostBytes + 1 - bytes.size()));
+        if (block.isEmpty()) {
+            if (file.error() != QFileDevice::NoError) {
+                error = file.errorString();
+                return ReadResult::Failed;
+            }
+            break;
+        }
+        bytes += block;
+    }
+    if (bytes.size() > mostBytes) {
+        error = systemError(EFBIG);
+        return ReadResult::TooLarge;
+    }
     exact = bytes.isValidUtf8();
-    return exact ? bytes : QString::fromUtf8(bytes).toUtf8();
+    text = exact ? bytes : QString::fromUtf8(bytes).toUtf8();
+    return ReadResult::Done;
 }
 
 }
@@ -44,16 +103,20 @@ void Backend::open(const QString &path, const QString &fragment) {
 
 bool Backend::show(const QString &path, const QString &fragment) {
     const QFileInfo info(path);
-    QFile file(info.absoluteFilePath());
-    if (info.isDir() || !file.open(QIODevice::ReadOnly)) {
+    QByteArray text;
+    bool editable = false;
+    QString error;
+    const ReadResult result = readText(info.absoluteFilePath(), text, editable, error);
+    if (result == ReadResult::Failed) {
         setError(tr("Could not open %1").arg(info.fileName()));
         return false;
     }
-    if (file.size() > mostBytes) {
+    if (result == ReadResult::TooLarge) {
         setError(tr("%1 is too large to show").arg(info.fileName()));
         return false;
     }
-    m_text = readText(file, m_editable);
+    m_text = text;
+    m_editable = editable;
     m_path = info.absoluteFilePath();
     setError({});
     setState(false, false, false);
@@ -97,11 +160,13 @@ bool Backend::save(const QByteArray &text, bool replace) {
     file.setDirectWriteFallback(false);
     const bool written = file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.flush();
     if (QFile now(m_path); !replace && now.exists()) {
-        if (!now.open(QIODevice::ReadOnly)) {
-            setError(tr("Could not save %1: %2").arg(name(), now.errorString()));
+        QByteArray there;
+        bool exact = false;
+        QString error;
+        if (readText(m_path, there, exact, error) != ReadResult::Done) {
+            setError(tr("Could not save %1: %2").arg(name(), error));
             return false;
         }
-        const QByteArray there = now.readAll();
         if (there != m_text && there != bytes) {
             setState(m_unsaved, true, m_leaving);
             emit conflicted();
@@ -120,12 +185,15 @@ bool Backend::save(const QByteArray &text, bool replace) {
 }
 
 void Backend::takeFromDisk() {
-    QFile file(m_path);
-    if (file.size() > mostBytes || !file.open(QIODevice::ReadOnly)) {
+    QByteArray text;
+    bool editable = false;
+    QString error;
+    if (readText(m_path, text, editable, error) != ReadResult::Done) {
         setError(tr("Could not open %1").arg(name()));
         return;
     }
-    m_text = readText(file, m_editable);
+    m_text = text;
+    m_editable = editable;
     setState(false, false, false);
     emit pathChanged();
     emit changed(m_text);
@@ -188,11 +256,11 @@ void Backend::check() {
     if (m_path.isEmpty())
         return;
     watch();
-    QFile file(m_path);
-    if (file.size() > mostBytes || !file.open(QIODevice::ReadOnly))
-        return;
+    QByteArray text;
     bool exact = false;
-    const QByteArray text = readText(file, exact);
+    QString error;
+    if (readText(m_path, text, exact, error) != ReadResult::Done)
+        return;
     if (text == m_text) {
         setState(m_unsaved, false, m_leaving);
         if (!m_unsaved && exact != m_editable) {

@@ -35,6 +35,14 @@ import ImageIO
 /// loads in full only the ones that the page shows. A few loads of the
 /// web go on at one time, and `close` stops all of them.
 actor NativeImageStore {
+    struct WebBudget: Sendable {
+        let addresses: Int
+        let bytes: Int
+        let batchTime: Duration
+
+        static let document = WebBudget(addresses: 50, bytes: 384 * 1024 * 1024, batchTime: .seconds(30))
+    }
+
     /// The size of a picture.
     struct Size: Sendable {
         /// In points of the page. A pixel of a file is a point.
@@ -84,8 +92,11 @@ actor NativeImageStore {
     private let loadsWebImages: Bool
     /// The bytes of an address of the web, or only its first bytes; nil
     /// for no picture.
-    typealias WebLoader = @Sendable (_ url: URL, _ first: Int?) async -> WebPictureDownload.Loaded?
+    typealias WebLoader = @Sendable (_ url: URL, _ first: Int?, _ maximum: Int) async -> WebPictureDownload.Outcome
     private let webLoader: WebLoader
+    private let webBudget: WebBudget
+    private var webAddresses: Set<String> = []
+    private var webBytesRemaining: Int
     /// The size of each address that was asked for, or the read that
     /// gets it.
     private var sizes: [String: Task<Size?, Never>] = [:]
@@ -105,10 +116,13 @@ actor NativeImageStore {
     ///   - loadsWebImages: pictures of the web are loaded. With false,
     ///     an image with such an address has no picture.
     ///   - webLoader: loads a picture of the web, or its first bytes.
-    init(assetBase: URL?, loadsWebImages: Bool, webLoader: @escaping WebLoader = WebPictureDownload.load) {
+    init(assetBase: URL?, loadsWebImages: Bool, webBudget: WebBudget = .document,
+         webLoader: @escaping WebLoader = { await WebPictureDownload.load($0, first: $1, upTo: $2) }) {
         self.webLoader = webLoader
         self.assetBase = assetBase
         self.loadsWebImages = loadsWebImages
+        self.webBudget = webBudget
+        webBytesRemaining = max(webBudget.bytes, 0)
     }
 
     // MARK: - What the view asks for
@@ -137,9 +151,12 @@ actor NativeImageStore {
         var local: [(address: String, size: Size?)] = []
         var web: [String] = []
         for address in addresses {
-            if case .web = source(of: address) {
+            switch source(of: address) {
+            case .web:
                 web.append(address)
-            } else {
+            case .rejectedWeb:
+                local.append((address, nil))
+            default:
                 local.append((address, await size(of: address)))
             }
         }
@@ -183,6 +200,7 @@ actor NativeImageStore {
     private enum Source {
         case file(URL)
         case web(URL)
+        case rejectedWeb
         /// A picture in its address, with the type that the address names.
         case bytes(Data, isDrawing: Bool)
     }
@@ -193,7 +211,11 @@ actor NativeImageStore {
         case "http", "https":
             // An address with no TLS as one with it: the system loads no
             // other, and most hosts of pictures have the two.
-            guard loadsWebImages, let secure = SecureWebAddress.url(url.absoluteString) else { return nil }
+            guard loadsWebImages, let secure = SecureWebAddress.url(url.absoluteString) else { return .rejectedWeb }
+            if !webAddresses.contains(address) {
+                guard webAddresses.count < max(webBudget.addresses, 0) else { return .rejectedWeb }
+                webAddresses.insert(address)
+            }
             return .web(secure)
         case "data":
             // The system reads the address: its bytes.
@@ -220,6 +242,7 @@ actor NativeImageStore {
     private static let mostDownloads = 6
     private var downloads = 0
     private var downloadWaiters: [CheckedContinuation<Void, Never>] = []
+    private var downloadDeadline: ContinuousClock.Instant?
 
     /// `webLoader`, when one of the few places for a load is free.
     private func queuedDownload(_ url: URL, first limit: Int? = nil) async -> WebPictureDownload.Loaded? {
@@ -229,17 +252,27 @@ actor NativeImageStore {
             // `close` ended the wait, with no place.
             guard !closed else { return nil }
         } else {
+            if downloads == 0 { downloadDeadline = ContinuousClock.now + webBudget.batchTime }
             downloads += 1
         }
         defer {
             if downloadWaiters.isEmpty {
                 downloads -= 1
+                if downloads == 0 { downloadDeadline = nil }
             } else {
                 downloadWaiters.removeFirst().resume()
             }
         }
-        guard !closed else { return nil }
-        return await webLoader(url, limit)
+        guard !closed, let downloadDeadline, ContinuousClock.now < downloadDeadline else { return nil }
+        let maximum = min(WebPictureDownload.largest, webBytesRemaining)
+        guard maximum > 0 else { return nil }
+        webBytesRemaining -= maximum
+        let outcome = await webLoader(url, limit, maximum)
+        let loadedBytes = outcome.loaded?.data.count ?? 0
+        let spent = min(max(outcome.bytesRead, loadedBytes, 0), maximum)
+        webBytesRemaining += maximum - spent
+        guard loadedBytes <= maximum else { return nil }
+        return outcome.loaded
     }
 
     // MARK: - A picture
@@ -288,9 +321,16 @@ actor NativeImageStore {
 
         /// The form of an SVG drawing: the core's own, for a file that
         /// the core draws (one with an animation, which the system draws
-        /// with no animation and wrong); the system's for each other.
+        /// with no animation and wrong); the system's for an unsupported
+        /// drawing that is safe to give another decoder.
         private static func drawingForm(_ data: Data) -> Form? {
-            if let vector = NativeVectorDrawings.open?(data) { return .vector(vector) }
+            if let open = NativeVectorDrawings.open {
+                switch open(data) {
+                case .opened(let vector): return .vector(vector)
+                case .unsupported: break
+                case .rejected: return nil
+                }
+            }
             return drawing(data).map { .drawing($0) }
         }
 
@@ -418,6 +458,7 @@ actor NativeImageStore {
         /// does not move, and shows its first picture at the size of
         /// its place, as a picture that is none.
         private static let mostAnimatedPixels = 4096 * 4096
+        private static let mostAnimatedFrames = 1_000
 
         /// `nil` for a file with one picture, for a file with many that
         /// is no animation (the pages of a TIFF, the sizes of an icon),
@@ -425,7 +466,7 @@ actor NativeImageStore {
         private lazy var timing: Timing? = {
             guard case .pixels(let source) = form else { return nil }
             let frames = CGImageSourceGetCount(source)
-            guard frames > 1, let size = Self.size(of: source),
+            guard frames > 1, frames <= Self.mostAnimatedFrames, let size = Self.size(of: source),
                   size.width * size.height <= Double(Self.mostAnimatedPixels), let file = CGImageSourceCopyProperties(source, nil) as? [CFString: Any],
                   let keys = Self.animated.first(where: { file[$0.format] != nil }) else { return nil }
             var delays: [Double] = []
@@ -516,6 +557,8 @@ actor NativeImageStore {
         case .web(let url):
             guard let loaded = await queuedDownload(url) else { return nil }
             return keep(Picture(bytes: loaded.data, isDrawing: loaded.isDrawing), for: address, cost: loaded.data.count)
+        case .rejectedWeb:
+            return nil
         case nil:
             return nil
         }
@@ -547,7 +590,7 @@ actor NativeImageStore {
     }
 }
 
-/// An SVG drawing that the core draws itself (`mdcore_svg_open`): one
+/// An SVG drawing that the core draws itself (`mdcore_svg_open_image`): one
 /// with an animation in it, of the kind that an export tool writes. The
 /// store reads no core: the app gives it the way to open one, so the
 /// tests of the store, which have no core, use the system for each SVG.
@@ -564,9 +607,14 @@ nonisolated protocol NativeVectorDrawing: AnyObject, Sendable {
     func draw(time: Double, width: Int, height: Int) -> Data?
 }
 
+nonisolated enum NativeVectorDrawingOpen: Sendable {
+    case opened(NativeVectorDrawing)
+    case unsupported
+    case rejected
+}
+
 nonisolated enum NativeVectorDrawings {
-    /// Opens the bytes of an SVG as a drawing of the core; `nil` for a
-    /// file that the core does not draw. Set one time, when the app
-    /// starts its first native page.
-    nonisolated(unsafe) static var open: (@Sendable (Data) -> NativeVectorDrawing?)?
+    /// Opens the bytes of an SVG as a drawing of the core. Set one time,
+    /// when the app starts its first native page.
+    nonisolated(unsafe) static var open: (@Sendable (Data) -> NativeVectorDrawingOpen)?
 }
