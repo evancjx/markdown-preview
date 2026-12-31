@@ -3,25 +3,41 @@ import { env } from "cloudflare:workers";
 import { expect, it } from "vitest";
 import { auth, call, envelope } from "./helpers.ts";
 
-// In a file of its own: it fills the day's quota, which every upload in
-// this file's Worker then shares.
+it("isolates clients and reserves global capacity for owner updates", async () => {
+  const limitedIp = "203.0.113.10";
+  const client = env.UPLOAD_QUOTA.getByName(`client:${limitedIp}`);
+  expect(await client.reserve(
+    env.DAILY_CLIENT_UPLOAD_BYTES - envelope.byteLength,
+    env.DAILY_CLIENT_UPLOAD_BYTES,
+  )).toBe(true);
 
-it("counts every IP's uploads against one daily limit", async () => {
-  const created = await call("/shares", { method: "POST", body: envelope });
+  expect((await call("/shares", { method: "POST", body: envelope }, limitedIp)).status).toBe(201);
+  const refusedClient = await call("/shares", { method: "POST", body: envelope }, limitedIp);
+  expect(refusedClient.status).toBe(429);
+  expect(await refusedClient.json()).toEqual({ error: "rate_limited" });
+
+  const allowedIp = "203.0.113.11";
+  const created = await call("/shares", { method: "POST", body: envelope }, allowedIp);
   expect(created.status).toBe(201);
   const { id, ownerToken } = (await created.json()) as Record<string, string>;
+  expect((await call(
+    `/shares/${id}`,
+    { method: "PUT", body: envelope, headers: auth(ownerToken) },
+    allowedIp,
+  )).status).toBe(200);
 
-  // Another IP takes what is left of today's bytes.
   const quota = env.UPLOAD_QUOTA.getByName("global");
-  expect(await quota.reserve(env.DAILY_UPLOAD_BYTES - envelope.byteLength, env.DAILY_UPLOAD_BYTES)).toBe(true);
+  expect(await quota.reserve(
+    env.DAILY_CREATE_UPLOAD_BYTES - 3 * envelope.byteLength,
+    env.DAILY_CREATE_UPLOAD_BYTES,
+  )).toBe(true);
 
-  const refused = await call("/shares", { method: "POST", body: envelope });
-  expect(refused.status).toBe(503);
-  expect(await refused.json()).toEqual({ error: "quota_exceeded" });
+  const refusedCreate = await call("/shares", { method: "POST", body: envelope });
+  expect(refusedCreate.status).toBe(503);
+  expect(await refusedCreate.json()).toEqual({ error: "quota_exceeded" });
 
-  // An update renews the link, so it counts its full size too.
   const update = await call(`/shares/${id}`, { method: "PUT", body: envelope, headers: auth(ownerToken) });
-  expect(update.status).toBe(503);
+  expect(update.status).toBe(200);
 });
 
 it("starts each UTC day from zero", async () => {
