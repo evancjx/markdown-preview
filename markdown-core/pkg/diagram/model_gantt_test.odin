@@ -131,3 +131,36 @@ dump_gantt :: proc(source: string, _: shared.Config) -> string {
 gantt_model_matches_upstream :: proc(t: ^testing.T) {
 	models_match(t, GANTT_MODEL_JSON, dump_gantt)
 }
+
+@(private = "file")
+schedule_gantt_durations :: proc(durations: []string) -> ^shared.Error {
+	db := gantt.gantt_db_make()
+	gantt.set_date_format(db, "YYYY-MM-DD")
+	gantt.set_excludes(db, "1900-01-01")
+	for duration in durations {
+		if err := gantt.add_task(db, "Task", strings.concatenate({":2000-01-01, ", duration})); err != nil {
+			return err
+		}
+	}
+	_, err := gantt.get_tasks(db, ORACLE_NOW)
+	return err
+}
+
+@(test)
+gantt_schedule_has_day_limit :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	at_limit := [?]string{"10000d"}
+	err := schedule_gantt_durations(at_limit[:])
+	testing.expect(t, err == nil, "a chart at the day-step limit")
+
+	long_task := [?]string{"1000000d"}
+	err = schedule_gantt_durations(long_task[:])
+	testing.expect(t, err != nil && err.code == .Limit, "a million-day task has no limit error")
+	if err != nil {
+		testing.expect_value(t, err.message, "The gantt chart takes more than 10,000 day steps to schedule.")
+	}
+
+	split_work := [?]string{"6000d", "6000d"}
+	err = schedule_gantt_durations(split_work[:])
+	testing.expect(t, err != nil && err.code == .Limit, "day steps split across tasks have no limit error")
+}

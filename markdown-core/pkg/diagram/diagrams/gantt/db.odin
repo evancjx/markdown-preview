@@ -139,6 +139,8 @@ WORK_LIMIT :: 4e8
 @(private = "file")
 DAY_STEP :: 400
 @(private = "file")
+DAY_LIMIT :: 10000
+@(private = "file")
 DATED_STEP :: 200
 @(private = "file")
 FORMAT_STEP :: 400
@@ -224,6 +226,7 @@ Gantt_Db :: struct {
 	options:            Gantt_Db_Options,
 	now:                f64,
 	work:               f64,
+	day_steps:          int,
 	include_set:        map[string]struct {},
 	exclude_set:        map[string]struct {},
 	excluded_days:      [7]bool,
@@ -398,6 +401,7 @@ set_class :: proc(db: ^Gantt_Db, ids: string, class_name: string) {
 get_tasks :: proc(db: ^Gantt_Db, now: Maybe(f64) = nil) -> (tasks: []^Gantt_Task, err: ^shared.Error) {
 	db.now = clock(now)
 	db.work = 0
+	db.day_steps = 0
 	db.include_set = token_set(db.includes)
 	db.exclude_set = token_set(db.excludes)
 	weekend_start := db.weekend == "friday" ? 5.0 : db.weekend == "saturday" ? 6.0 : math.nan_f64()
@@ -644,6 +648,10 @@ check_task_dates :: proc(db: ^Gantt_Db, task: ^Gantt_Task) -> ^shared.Error {
 	invalid := false
 	render_end_time: Maybe(f64)
 	for cursor <= end_time {
+		db.day_steps += 1
+		if db.day_steps > DAY_LIMIT {
+			return shared.new_error("The gantt chart takes more than 10,000 day steps to schedule.", .Limit, {type = "gantt"})
+		}
 		spend(db, DAY_STEP) or_return
 		if !invalid {
 			render_end_time = end_time
