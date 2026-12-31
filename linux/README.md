@@ -109,16 +109,17 @@ A page shows pictures of files, of the web, and those written in the document
 itself (`data:`). `src/pagepictures.cpp` answers the core, `WebPictures` loads,
 and `PictureReader` decodes on a thread of the page's pool.
 
-- Only `https`: an `http` address is asked for as `https`, as on the Mac. No
-  cookies and no referrer are sent, a redirect stays on `https`, and an SVG of
-  the web that names other files does not show.
+- Web images use HTTPS. Each request, including each redirect, connects
+  to a public IP address with TLS verification for the original host of
+  that request. The app sends no cookies or referrer. An SVG from the web
+  that names other files does not show.
 - At most 6 loads at a time, 64 MB and 5 minutes for a picture, 5 redirects,
-  and 30 seconds of silence. A picture has at most 8192 pixels on a side.
+  and 30 seconds of silence. A picture has at most 8192 pixels on a side and
+  4096 × 4096 pixels in area.
 - The first load waits until a thread has read the certificates of the system.
 - For a picture out of the view, a load stops when the size is known (64 KB).
-- The last pictures stay in memory while the document is open, and in the cache
-  folder (256 MB) for as long as their server allows, so an edit or a change of
-  the file loads nothing again.
+- The most recent pictures stay in memory while the document is open.
+  Web images do not use a shared disk cache.
 - Until a picture is there, and when there is none, its place is a small box.
   A load that failed is tried again when the document is opened again.
 - `SvgMotion` works out what the `animate`, `animateTransform` and `set`

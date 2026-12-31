@@ -2,11 +2,12 @@
 
 #include <QXmlStreamReader>
 #include <algorithm>
+#include <cmath>
 
 namespace {
 
 constexpr int largestSide = 8192;
-constexpr qint64 largestMoving = 4096 * 4096;
+constexpr qint64 largestPixels = qint64(4096) * 4096;
 constexpr int mostNested = 3;
 
 QByteArray dataBytes(const QByteArray &address) {
@@ -45,6 +46,26 @@ bool readsFiles(const QByteArray &svg, int depth = 0) {
 
 PictureReader::PictureReader(const QString &path, const QByteArray &bytes) : m_bytes(bytes), m_file(path) {}
 
+QSize PictureReader::limitedSize(QSize size) {
+    if (size.width() <= 0 || size.height() <= 0)
+        return {};
+    if (std::max(size.width(), size.height()) > largestSide)
+        size = size.scaled(largestSide, largestSide, Qt::KeepAspectRatio).expandedTo({1, 1});
+    const qint64 pixels = qint64(size.width()) * size.height();
+    if (pixels <= largestPixels)
+        return size;
+    const double scale = std::sqrt(double(largestPixels) / double(pixels));
+    size.setWidth(std::max(1, int(std::floor(size.width() * scale))));
+    size.setHeight(std::max(1, int(std::floor(size.height() * scale))));
+    while (qint64(size.width()) * size.height() > largestPixels) {
+        if (size.width() > size.height())
+            size.rwidth()--;
+        else
+            size.rheight()--;
+    }
+    return size;
+}
+
 bool PictureReader::open() {
     m_reader.reset();
     m_next = 0;
@@ -82,8 +103,9 @@ bool PictureReader::vector() { return m_reader && m_reader->format().startsWith(
 PictureFrame PictureReader::read(QSize size, int index) {
     if (!m_reader && !open())
         return {};
-    if (std::max(size.width(), size.height()) > largestSide)
-        size = size.scaled(largestSide, largestSide, Qt::KeepAspectRatio).expandedTo({1, 1});
+    size = limitedSize(size);
+    if (size.isEmpty())
+        return {};
     if (m_count == 0 && vector()) {
         if (!m_file.fileName().isEmpty()) {
             m_file.seek(0);
@@ -98,7 +120,7 @@ PictureFrame PictureReader::read(QSize size, int index) {
         return m_player->read(size, index);
     if (m_count == 0) {
         const QSize own = m_reader->size();
-        const bool moves = m_reader->supportsAnimation() && qint64(own.width()) * own.height() <= largestMoving;
+        const bool moves = m_reader->supportsAnimation() && qint64(own.width()) * own.height() <= largestPixels;
         m_count = moves ? std::max(1, m_reader->imageCount()) : 1;
     }
     index %= m_count;

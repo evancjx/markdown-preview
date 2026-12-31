@@ -49,8 +49,7 @@ class PreviewProvider: QLPreviewProvider, QLPreviewingController {
         let baseDirectory = request.fileURL.deletingLastPathComponent()
         let rewrite = InlineLocalAssets.rewriteRelativeImages(
             html: renderedHTML,
-            baseDirectory: baseDirectory,
-            reader: { try Data(contentsOf: $0) }
+            baseDirectory: baseDirectory
         )
 
         let replyAttachments: [String: QLPreviewReplyAttachment] = rewrite.attachments

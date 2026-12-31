@@ -17,6 +17,8 @@ export interface Env {
   CREATE_LIMITER?: RateLimit;
   READ_LIMITER?: RateLimit;
   UPLOAD_QUOTA: DurableObjectNamespace<UploadQuota>;
+  DAILY_CLIENT_UPLOAD_BYTES: number;
+  DAILY_CREATE_UPLOAD_BYTES: number;
   DAILY_UPLOAD_BYTES: number;
   APPLE_APP_ID: string;
 }
@@ -97,7 +99,7 @@ async function create(request: Request, env: Env, url: URL): Promise<Response> {
   if (ttl === undefined) return error(400, "invalid_ttl");
   const body = await envelope(request);
   if (body instanceof Response) return body;
-  const full = await overQuota(env, body.byteLength);
+  const full = await overQuota(env, request, body.byteLength, "create");
   if (full) return full;
 
   const id = base64url(randomBytes(16));
@@ -134,7 +136,7 @@ async function update(id: string, request: Request, env: Env, url: URL): Promise
   if (body instanceof Response) return body;
   // The full size counts, not the growth: an update also renews the expiry,
   // and the quota bounds the bucket only if every renewal pays for its bytes.
-  const full = await overQuota(env, body.byteLength);
+  const full = await overQuota(env, request, body.byteLength, "update");
   if (full) return full;
 
   const expiresAt = new Date(Date.now() + ttl).toISOString();
@@ -318,15 +320,28 @@ async function readCapped(request: Request, limit: number): Promise<Uint8Array |
 
 async function limited(limiter: RateLimit | undefined, request: Request): Promise<Response | null> {
   if (!limiter) return null;
-  const key = request.headers.get("CF-Connecting-IP") ?? "unknown";
-  const { success } = await limiter.limit({ key });
+  const { success } = await limiter.limit({ key: clientIdentity(request) });
   return success ? null : error(429, "rate_limited");
 }
 
-// 503 once today's uploaded bytes, from every IP together, would pass the limit.
-async function overQuota(env: Env, bytes: number): Promise<Response | null> {
+async function overQuota(
+  env: Env,
+  request: Request,
+  bytes: number,
+  operation: "create" | "update",
+): Promise<Response | null> {
+  const client = env.UPLOAD_QUOTA.getByName(`client:${clientIdentity(request)}`);
+  if (!(await client.reserve(bytes, env.DAILY_CLIENT_UPLOAD_BYTES))) return error(429, "rate_limited");
+
   const quota = env.UPLOAD_QUOTA.getByName("global");
-  return (await quota.reserve(bytes, env.DAILY_UPLOAD_BYTES)) ? null : error(503, "quota_exceeded");
+  const limit = operation === "create"
+    ? Math.min(env.DAILY_CREATE_UPLOAD_BYTES, env.DAILY_UPLOAD_BYTES)
+    : env.DAILY_UPLOAD_BYTES;
+  return (await quota.reserve(bytes, limit)) ? null : error(503, "quota_exceeded");
+}
+
+function clientIdentity(request: Request): string {
+  return request.headers.get("CF-Connecting-IP") ?? "unknown";
 }
 
 function ttlMillis(url: URL): number | undefined {

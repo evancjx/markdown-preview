@@ -31,6 +31,7 @@
 #include "fonts.h"
 #include "filepicker.h"
 #include "markdownpage.h"
+#include "picturereader.h"
 #include "svgmotion.h"
 #include "tabs.h"
 #include "theme.h"
@@ -143,7 +144,7 @@ QByteArray response(const QByteArray &body, const QByteArray &head = "HTTP/1.1 2
 }
 
 struct WebServer : QTcpServer {
-    WebServer() {
+    explicit WebServer(bool privateAddresses = true) : privateAddresses(privateAddresses) {
         connect(this, &QTcpServer::newConnection, this, [this] {
             auto *socket = nextPendingConnection();
             ++open;
@@ -165,8 +166,13 @@ struct WebServer : QTcpServer {
         });
         listen(QHostAddress::LocalHost);
         WebPictures::allowsPlainHttp = true;
+        WebPictures::allowsPrivateAddresses = privateAddresses;
     }
-    ~WebServer() override { WebPictures::allowsPlainHttp = false; }
+    ~WebServer() override {
+        WebPictures::allowsPlainHttp = false;
+        if (privateAddresses)
+            WebPictures::allowsPrivateAddresses = false;
+    }
     QByteArray at(const QByteArray &path) const { return "http://127.0.0.1:" + QByteArray::number(serverPort()) + path; }
 
     QHash<QByteArray, QByteArray> answers;
@@ -174,6 +180,7 @@ struct WebServer : QTcpServer {
     QHash<QByteArray, int> asked;
     QList<QByteArray> requests;
     int open = 0, most = 0;
+    bool privateAddresses;
 };
 
 QString fakeHyprctl(const QString &directory) {
@@ -673,6 +680,20 @@ private slots:
         QVERIFY(!tabs.current()->backend()->error().isEmpty());
     }
 
+    void rejectsSpecialFiles() {
+        QTemporaryDir dir;
+        const QString link = dir.filePath("device.md");
+        QVERIFY(QFile::link("/dev/null", link));
+        Backend backend;
+        QSignalSpy opened(&backend, &Backend::opened);
+        backend.open("/dev/null");
+        QCOMPARE(opened.size(), 0);
+        QVERIFY(backend.path().isEmpty() && !backend.error().isEmpty());
+        backend.open(link);
+        QCOMPARE(opened.size(), 0);
+        QVERIFY(backend.path().isEmpty() && backend.error().contains("device.md"));
+    }
+
     void followsTheFile_data() {
         QTest::addColumn<bool>("replaces");
         QTest::newRow("written in place") << false;
@@ -821,6 +842,42 @@ private slots:
         QCOMPARE(WebPictures::url(" HTTPS://a.example/b.png"), QUrl("https://a.example/b.png"));
         for (const char *address : {"file:///etc/passwd", "ftp://a.example/b.png", "b.png", "http:b.png", "httpx://a.example/b.png"})
             QVERIFY(!WebPictures::url(address).isValid());
+        for (const char *address : {"0.0.0.0", "10.0.0.1", "100.64.0.1", "127.0.0.1", "169.254.169.254", "172.16.0.1", "192.0.0.1",
+                                    "192.0.2.1", "192.168.0.1", "198.18.0.1", "198.51.100.1", "203.0.113.1", "224.0.0.1", "240.0.0.1",
+                                    "::", "::1", "::ffff:127.0.0.1", "64:ff9b::7f00:1", "100::1", "2001::1", "2001:2::1", "2001:db8::1",
+                                    "2002::1", "3fff::1", "fc00::1", "fe80::1", "ff00::1"})
+            QVERIFY2(!WebPictures::publicAddress(QHostAddress(address)), address);
+        for (const char *address : {"8.8.8.8", "192.0.0.9", "2606:4700:4700::1111", "64:ff9b::808:808"})
+            QVERIFY2(WebPictures::publicAddress(QHostAddress(address)), address);
+
+        {
+            WebServer privateServer(false);
+            WebPictures pictures;
+            int finished = 0;
+            const QByteArray port = QByteArray::number(privateServer.serverPort());
+            for (const QByteArray &address : {privateServer.at("/private"), "http://localhost:" + port + "/private-name",
+                                              "http://2130706433:" + port + "/private-number"})
+                pictures.get(address, true, [&](const QByteArray &) { ++finished; });
+            QTRY_COMPARE(finished, 3);
+            QCOMPARE(privateServer.requests.size(), 0);
+        }
+
+        {
+            WebServer redirectServer;
+            redirectServer.silent = {"/redirect"};
+            WebPictures pictures;
+            int finished = 0;
+            pictures.get(redirectServer.at("/redirect"), true, [&](const QByteArray &) { ++finished; });
+            QTRY_COMPARE(redirectServer.requests.size(), 1);
+            WebPictures::allowsPrivateAddresses = false;
+            for (QTcpSocket *socket : redirectServer.findChildren<QTcpSocket *>()) {
+                socket->write(response({}, "HTTP/1.1 302 Found\r\nLocation: /private"));
+                socket->disconnectFromHost();
+            }
+            QTRY_COMPARE(finished, 1);
+            QCOMPARE(redirectServer.requests.size(), 1);
+            WebPictures::allowsPrivateAddresses = true;
+        }
 
         WebServer server;
         QByteArray large = png({60, 60}, Qt::red);
@@ -861,6 +918,14 @@ private slots:
         QTest::newRow("svg") << (square + "repeatCount='indefinite'/></rect></svg>").toBase64() << false;
         QTest::newRow("svg that plays once") << (square + "fill='freeze'/></rect></svg>").toBase64() << true;
         QTest::newRow("webp") << QByteArray("UklGRpAAAABXRUJQVlA4WAoAAAACAAAAOwAAOwAAQU5JTQYAAAD/////AABBTk1GLgAAAAAAAAAAADsAADsAAMgAAAJWUDhMFQAAAC87wA4ABxD9j/4HgITw/70W0f/UCwBBTk1GLgAAAAAAAAAAADsAADsAAMgAAABWUDhMFQAAAC87wA4ABxDR//4HgITw/70W0f/UCwA=") << false;
+    }
+
+    void limitsPictureMemory() {
+        QCOMPARE(PictureReader::limitedSize({8192, 8192}), QSize(4096, 4096));
+        QCOMPARE(PictureReader::limitedSize({8192, 2048}), QSize(8192, 2048));
+        QCOMPARE(PictureReader::limitedSize({100000, 1}), QSize(8192, 1));
+        QCOMPARE(PictureReader::limitedSize({200, 100}), QSize(200, 100));
+        QVERIFY(PictureReader::limitedSize({0, 100}).isEmpty());
     }
 
     void movesAnSvg() {

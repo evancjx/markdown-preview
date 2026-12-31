@@ -1948,6 +1948,7 @@ extension AppDelegate: NativeRendererAppParts {
     func presentTable(markdown: String, title: String?, of page: NativeRendererView, sourceFrame: @escaping () -> NSRect?) {
         NativeTableWindow.shared.present(markdown: markdown, title: title, assetBaseURL: page.assetBaseURL,
                                          textZoom: page.textZoom, documentURL: page.documentURL,
+                                         webPictureLoader: page.webPictureLoader, loadsWebImages: page.loadsWebImages,
                                          openMarkdownFile: page.markdownFileOpened, relativeTo: page.window, sourceFrame: sourceFrame)
     }
 

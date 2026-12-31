@@ -85,6 +85,30 @@ test_the_time_of_an_animation :: proc(t: ^testing.T) {
 	close(s)
 }
 
+@(test)
+test_element_depth_is_bounded :: proc(t: ^testing.T) {
+	nested :: proc(groups: int) -> string {
+		return strings.concatenate({
+			`<svg viewBox="0 0 10 10">`,
+			strings.repeat("<g>", groups, context.temp_allocator),
+			`<rect width="10" height="10" fill="#000"/>`,
+			strings.repeat("</g>", groups, context.temp_allocator),
+			`</svg>`,
+		}, context.temp_allocator)
+	}
+	at_limit := nested(ELEMENT_DEPTH_MOST - 2)
+	over_limit := nested(ELEMENT_DEPTH_MOST - 1)
+	s, ok := open(transmute([]u8)at_limit)
+	testing.expect(t, ok)
+	if ok {
+		close(s)
+	}
+	refuse_fallback := false
+	s, ok = open(transmute([]u8)over_limit, refuse_fallback = &refuse_fallback)
+	testing.expect(t, !ok && s == nil)
+	testing.expect(t, refuse_fallback)
+}
+
 // A drawing with a part that the code does not draw does not open: the
 // host draws it in another way, and not wrong.
 @(test)
@@ -130,8 +154,9 @@ test_what_the_code_does_not_draw :: proc(t: ^testing.T) {
 		`<html></html>`,
 	}
 	for source in refused {
-		s, ok := open(transmute([]u8)source)
-		testing.expectf(t, !ok && s == nil, "opened: %s", source)
+		refuse_fallback := true
+		s, ok := open(transmute([]u8)source, refuse_fallback = &refuse_fallback)
+		testing.expectf(t, !ok && s == nil && !refuse_fallback, "opened or refused fallback: %s", source)
 		if ok {
 			close(s)
 		}

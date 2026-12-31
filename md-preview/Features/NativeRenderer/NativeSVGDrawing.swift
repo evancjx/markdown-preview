@@ -8,11 +8,11 @@
 import Foundation
 import MDCore
 
-/// The core's drawing of an SVG file (`mdcore_svg_open`, `svg.odin`). The
+/// The core's drawing of an SVG file (`mdcore_svg_open_image`, `svg.odin`). The
 /// core draws the part of SVG that export tools write, with its
 /// animation, which the system does not play and draws wrong. A file
 /// with something else does not open here, and the store draws it with
-/// the system.
+/// the system; a file that the core rejects is not given another decoder.
 nonisolated final class NativeSVGDrawing: NativeVectorDrawing, @unchecked Sendable {
     /// The drawing of the core. One thread at a time uses it: the store
     /// has a lock for each picture.
@@ -22,9 +22,7 @@ nonisolated final class NativeSVGDrawing: NativeVectorDrawing, @unchecked Sendab
     let duration: Double
     let repeats: Bool
 
-    init?(_ data: Data) {
-        let opened = data.withUnsafeBytes { mdcore_svg_open($0.baseAddress, $0.count) }
-        guard let opened else { return nil }
+    private init(_ opened: UnsafeMutableRawPointer) {
         handle = opened
         var width = 0.0, height = 0.0, duration = 0.0, repeats = false
         mdcore_svg_info(opened, &width, &height, &duration, &repeats)
@@ -32,6 +30,13 @@ nonisolated final class NativeSVGDrawing: NativeVectorDrawing, @unchecked Sendab
         self.height = height
         self.duration = duration
         self.repeats = repeats
+    }
+
+    private static func open(_ data: Data) -> NativeVectorDrawingOpen {
+        var refuseFallback = false
+        let opened = data.withUnsafeBytes { mdcore_svg_open_image($0.baseAddress, $0.count, &refuseFallback) }
+        guard let opened else { return refuseFallback ? .rejected : .unsupported }
+        return .opened(NativeSVGDrawing(opened))
     }
 
     deinit {
@@ -58,6 +63,6 @@ nonisolated final class NativeSVGDrawing: NativeVectorDrawing, @unchecked Sendab
 
     /// The store opens each SVG with the core first, from now on.
     static func register() {
-        NativeVectorDrawings.open = { NativeSVGDrawing($0) }
+        NativeVectorDrawings.open = { open($0) }
     }
 }

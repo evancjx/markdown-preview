@@ -6,12 +6,21 @@ A part of `markdown-core/AGENTS.md`; read that file first. This one has pictures
 
 These came from the maintainer. Do not undo one without asking.
 
-- **Pictures of the web load in each document** (2026-11-30), also in
-  one of a received share link, where the web renderer loads none (its
-  block stays: the web renderer is not changed). The maintainer: the
-  sender of a link is a person that the reader knows. Animations (GIF)
-  are to move, as a step of this work (done, see `TIMELINE.md`); an HTML
+- **Pictures of the web load in each ordinary document** (2026-11-30).
+  A received share loads no remote address (2026-12-29): the native
+  renderer maps an authenticated image bundled in the share to its local
+  file, and an address with no bundled image stays an empty box. The web
+  renderer keeps its remote-content block. Animations (GIF) move; an HTML
   `<img>` comes with raw HTML.
+- **Web pictures load near the view and within one document's budget**
+  (2026-12-29). Estimating the rest of the document does not ask for its
+  pictures; layout asks when it reaches their blocks. A document admits
+  its first 50 unique web addresses and 384 MiB of response bodies. Six
+  requests run at once, no request reads more than 64 MiB or 30 seconds,
+  and a continuous batch starts no request after 30 seconds. A later
+  scroll can start another batch while the document still has address
+  and byte budget. Files and `data:` pictures do not spend the web
+  budget.
 - **A block of HTML shows as its source at the caret** (2026-11-30).
   The maintainer first chose "the same as Read mode, the text typed in
   place, the tags not shown", saw it, and changed it the same day:
@@ -64,6 +73,17 @@ These came from the maintainer. Do not undo one without asking.
   shows. In Read mode a double click opens the picture in the system's
   preview panel, and the pointer over a picture is the arrow (the
   maintainer asked for the two).
+
+## Limits
+
+- An SVG can have at most 64 elements on a path from its root. The core
+  checks depth before recursive processing. The host rejects deeper images
+  without retrying them in the system decoder.
+
+- A raster animation moves when it has at most 1,000 frames and at most
+  4,096 × 4,096 pixels. A larger GIF, APNG, or WebP shows its first frame
+  as a still picture. The frame limit is checked before the store reads
+  the metadata of each frame and is shared by file, data, and web images.
 
 ## Open work
 

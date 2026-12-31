@@ -469,7 +469,7 @@ estimate_images :: proc(l: ^Layout, b: ^document.Block, look: Text_Look) -> (hei
 				height += formula_estimate(look, target)
 				continue
 			}
-			if _, h, known := image_size(l, look, image_picture(l, span), image_asked(l, span)); known {
+			if _, h, known := image_size(l, look, image_known(l, span), image_asked(l, span)); known {
 				height += max(h - look.line_height, 0)
 			}
 		}

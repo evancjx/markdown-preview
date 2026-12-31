@@ -431,6 +431,10 @@ final class ContentViewController: NSViewController {
                 window.makeFirstResponder(renderer)
             }
         }
+        if let renderer = nativeRenderer, renderer.documentURL != exportSource?.sourceURL {
+            renderer.webPictureLoader = ShareLinkOpener.receivedWebPictureLoader(for: exportSource?.sourceURL)
+                ?? { await WebPictureDownload.load($0, first: $1, upTo: $2) }
+        }
         nativeRenderer?.assetBaseURL = exportSource?.assetBaseURL
         nativeRenderer?.documentURL = exportSource?.sourceURL
         nativeRenderer?.open(markdown, keepsScroll: keepsScroll)

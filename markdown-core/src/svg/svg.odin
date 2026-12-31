@@ -1327,10 +1327,32 @@ keep_end_spaces :: proc(bytes: []u8, out: ^[dynamic]u8) -> (longest: int) {
 	return
 }
 
+ELEMENT_DEPTH_MOST :: 64
+
+@(private)
+element_depth_allowed :: proc(doc: ^xml.Document) -> bool {
+	for el, id in doc.elements[:doc.element_count] {
+		if el.kind != .Element {
+			continue
+		}
+		depth := 1
+		for ancestor := xml.Element_ID(id); ancestor != 0; ancestor = doc.elements[ancestor].parent {
+			depth += 1
+			if depth > ELEMENT_DEPTH_MOST {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // Opens a drawing from the bytes of its file. False, with nothing open,
 // for what is no SVG and for a drawing with a part that this code does
 // not draw: the caller draws that one in another way.
-open :: proc(bytes: []u8, empty_images := false) -> (s: ^Svg, ok: bool) {
+open :: proc(bytes: []u8, empty_images := false, refuse_fallback: ^bool = nil) -> (s: ^Svg, ok: bool) {
+	if refuse_fallback != nil {
+		refuse_fallback^ = false
+	}
 	// The XML reader of some releases takes the spaces off the ends of a
 	// text, and a text of SVG can need them ("6H" then " + 6H" in another
 	// tspan): the copy has them as character references, which the
@@ -1358,6 +1380,13 @@ open :: proc(bytes: []u8, empty_images := false) -> (s: ^Svg, ok: bool) {
 	if err != nil || doc == nil || doc.element_count == 0 || doc.elements[0].ident != "svg" {
 		if doc != nil {
 			xml.destroy(doc)
+		}
+		return nil, false
+	}
+	if !element_depth_allowed(doc) {
+		xml.destroy(doc)
+		if refuse_fallback != nil {
+			refuse_fallback^ = true
 		}
 		return nil, false
 	}

@@ -661,8 +661,7 @@ final class PreviewViewController: NSViewController, QLPreviewingController, WKN
         let baseDirectory = url.deletingLastPathComponent()
         let rewrite = InlineLocalAssets.rewriteRelativeImages(
             html: renderedHTML,
-            baseDirectory: baseDirectory,
-            reader: { try Data(contentsOf: $0) }
+            baseDirectory: baseDirectory
         )
 
         loadViewIfNeeded()
@@ -713,7 +712,7 @@ final class PreviewViewController: NSViewController, QLPreviewingController, WKN
         renderer.windowIsInAnotherProcess = true
         renderer.bottomInset = Self.floatingButtonVerticalClearance
         // The system gives the extension no network: its service loads.
-        renderer.webPictureLoader = { await WebPictureServiceClient.shared.download($0, first: $1) }
+        renderer.webPictureLoader = { await WebPictureServiceClient.shared.download($0, first: $1, upTo: $2) }
         installPage(renderer)
         nativeRenderer = renderer
         return renderer

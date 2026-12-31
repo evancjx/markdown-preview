@@ -24,6 +24,49 @@ nonisolated struct SharePayload: Codable, Equatable, Sendable {
         var source: String? = nil
     }
 
+    struct UnpackedWebAsset: Sendable {
+        let data: Data
+        let whole: Bool
+        let isDrawing: Bool
+    }
+
+    struct UnpackedWebAssets: Sendable {
+        struct Entry: Codable, Sendable {
+            let source: String
+            let path: String
+            let type: String
+        }
+
+        private let directory: URL
+        private let entries: [String: Entry]
+
+        init(directory: URL, entries: [String: Entry]) {
+            self.directory = directory
+            self.entries = entries
+        }
+
+        func load(_ source: URL, first limit: Int? = nil) -> UnpackedWebAsset? {
+            guard let source = SecureWebAddress.url(source.absoluteString)?.absoluteString,
+                  let entry = entries[source],
+                  let file = SharePayload.fileURL(forAssetPath: entry.path, in: directory)
+            else { return nil }
+            if let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+               size > ShareLinkAssets.maxWebImageBytes { return nil }
+            guard let all = try? Data(contentsOf: file),
+                  !all.isEmpty, all.count <= ShareLinkAssets.maxWebImageBytes
+            else { return nil }
+            let count = min(max(limit ?? all.count, 0), all.count)
+            guard count > 0 else { return nil }
+            let data = count == all.count ? all : Data(all.prefix(count))
+            return UnpackedWebAsset(data: data, whole: count == all.count,
+                                    isDrawing: entry.type == "image/svg+xml")
+        }
+    }
+
+    private struct WebAssetIndex: Codable {
+        let assets: [UnpackedWebAssets.Entry]
+    }
+
     enum Failure: Error, Equatable {
         case unsupportedVersion(Int)
         case invalidAssetPath(String)
@@ -35,6 +78,7 @@ nonisolated struct SharePayload: Codable, Equatable, Sendable {
     static let currentVersion = 1
     static let allowedAssetTypes = Set(ShareLinkAssets.mediaTypes.values)
     private static let maxTitleLength = 200
+    private static let webAssetIndexName = ".web-images.json"
 
     let version: Int
     let title: String
@@ -127,6 +171,24 @@ nonisolated struct SharePayload: Codable, Equatable, Sendable {
         return url != root && url.isDescendantOrSame(of: root) ? url : nil
     }
 
+    static func unpackedWebAssets(for documentURL: URL) -> UnpackedWebAssets {
+        let directory = documentURL.deletingLastPathComponent()
+        let indexURL = directory.deletingLastPathComponent().appending(path: webAssetIndexName)
+        guard let data = try? Data(contentsOf: indexURL),
+              let index = try? JSONDecoder().decode(WebAssetIndex.self, from: data)
+        else { return UnpackedWebAssets(directory: directory, entries: [:]) }
+        var entries: [String: UnpackedWebAssets.Entry] = [:]
+        for entry in index.assets {
+            guard isWebSource(entry.source), allowedAssetTypes.contains(entry.type),
+                  normalizedAssetPath(entry.path) == entry.path,
+                  fileURL(forAssetPath: entry.path, in: directory) != nil,
+                  let source = SecureWebAddress.url(entry.source)?.absoluteString
+            else { continue }
+            entries[source] = entry
+        }
+        return UnpackedWebAssets(directory: directory, entries: entries)
+    }
+
     /// APFS names hold 255 bytes of UTF-8; a title of 100 Japanese
     /// characters is 300. Cut at a character boundary, leaving room for a
     /// number and the ".md" this adds.
@@ -169,14 +231,19 @@ nonisolated struct SharePayload: Codable, Equatable, Sendable {
         }
         try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
 
-        // Web images stay out: the Markdown names them by their web address,
-        // not by a file in this folder.
-        for asset in assets where asset.source == nil {
+        var webAssets: [UnpackedWebAssets.Entry] = []
+        for asset in assets {
             guard let url = Self.fileURL(forAssetPath: asset.path, in: folder) else { continue }
             try fileManager.createDirectory(at: url.deletingLastPathComponent(),
                                             withIntermediateDirectories: true)
             try asset.data.write(to: url)
+            if let source = asset.source, Self.isWebSource(source) {
+                webAssets.append(.init(source: source, path: asset.path, type: asset.type))
+            }
         }
+
+        let index = try JSONEncoder().encode(WebAssetIndex(assets: webAssets))
+        try index.write(to: shareFolder.appending(path: Self.webAssetIndexName), options: .atomic)
 
         let file = folder.appending(path: name, directoryHint: .notDirectory)
         try Data(markdown.utf8).write(to: file)

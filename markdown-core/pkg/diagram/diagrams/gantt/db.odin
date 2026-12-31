@@ -139,6 +139,8 @@ WORK_LIMIT :: 4e8
 @(private = "file")
 DAY_STEP :: 400
 @(private = "file")
+DAY_LIMIT :: 10000
+@(private = "file")
 DATED_STEP :: 200
 @(private = "file")
 FORMAT_STEP :: 400
@@ -224,6 +226,8 @@ Gantt_Db :: struct {
 	options:            Gantt_Db_Options,
 	now:                f64,
 	work:               f64,
+	day_steps:          int,
+	day_limit:          int,
 	include_set:        map[string]struct {},
 	exclude_set:        map[string]struct {},
 	excluded_days:      [7]bool,
@@ -395,9 +399,11 @@ set_class :: proc(db: ^Gantt_Db, ids: string, class_name: string) {
 
 // Resolves every task's start and end, from scratch on each call. A task may refer to tasks defined
 // after it, so, like Mermaid, this makes up to eleven passes, each of which schedules every task again.
-get_tasks :: proc(db: ^Gantt_Db, now: Maybe(f64) = nil) -> (tasks: []^Gantt_Task, err: ^shared.Error) {
+get_tasks :: proc(db: ^Gantt_Db, now: Maybe(f64) = nil, day_limit := DAY_LIMIT) -> (tasks: []^Gantt_Task, err: ^shared.Error) {
 	db.now = clock(now)
 	db.work = 0
+	db.day_steps = 0
+	db.day_limit = day_limit
 	db.include_set = token_set(db.includes)
 	db.exclude_set = token_set(db.excludes)
 	weekend_start := db.weekend == "friday" ? 5.0 : db.weekend == "saturday" ? 6.0 : math.nan_f64()
@@ -644,6 +650,10 @@ check_task_dates :: proc(db: ^Gantt_Db, task: ^Gantt_Task) -> ^shared.Error {
 	invalid := false
 	render_end_time: Maybe(f64)
 	for cursor <= end_time {
+		db.day_steps += 1
+		if db.day_steps > db.day_limit {
+			return shared.new_error("The gantt chart takes more than 10,000 day steps to schedule.", .Limit, {type = "gantt"})
+		}
 		spend(db, DAY_STEP) or_return
 		if !invalid {
 			render_end_time = end_time
@@ -651,7 +661,7 @@ check_task_dates :: proc(db: ^Gantt_Db, task: ^Gantt_Task) -> ^shared.Error {
 		invalid = is_invalid_date(db, cursor) or_return
 		if invalid {
 			end_time = set_date(end_time, get_date(end_time) + 1)
-			if end_time > max_end_time {
+			if end_time >= max_end_time {
 				return shared.new_error(
 					"Failed to find a valid date that was not excluded by `excludes` after 10,000 iterations.",
 					.Semantic,

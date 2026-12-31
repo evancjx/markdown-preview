@@ -59,6 +59,19 @@ enum ShareLinkOpener {
         return blocker
     }
 
+    static func receivedWebPictureLoader(for fileURL: URL?) -> NativeImageStore.WebLoader? {
+        guard let fileURL, isReceivedCopy(fileURL) else { return nil }
+        let assets = SharePayload.unpackedWebAssets(for: fileURL)
+        return { url, first, maximum in
+            guard let asset = assets.load(url, first: first), asset.data.count <= maximum else {
+                return .init(loaded: nil, bytesRead: 0)
+            }
+            let loaded = WebPictureDownload.Loaded(data: asset.data, whole: asset.whole,
+                                                  isDrawing: asset.isDrawing)
+            return .init(loaded: loaded, bytesRead: asset.data.count)
+        }
+    }
+
     private static var remoteContentBlockerTask: Task<WKContentRuleList?, Never>?
 
     /// Accepts both the web link and the md-preview://share form.

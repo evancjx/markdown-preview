@@ -2,35 +2,75 @@
 
 #include <QCryptographicHash>
 #include <QElapsedTimer>
+#include <QSemaphore>
 #include <QThreadPool>
 #include <algorithm>
 #include <limits>
+#include <memory>
 
 namespace {
 
 constexpr int framesAhead = 4, mostFrames = 10000;
 constexpr qint64 mostDrawn = 64 << 20;
+constexpr qint64 rawUnit = 1 << 20;
+constexpr int rawUnits = 64;
+QSemaphore rawMemory(rawUnits);
+
+int rawTokens(QSize size) {
+    if (size.width() <= 0 || size.height() <= 0)
+        return rawUnits + 1;
+    const qint64 pixels = qint64(size.width()) * size.height();
+    if (pixels > qint64(rawUnits) * rawUnit / 4)
+        return rawUnits + 1;
+    const qint64 bytes = pixels * 4;
+    return std::max(1, int((bytes + rawUnit - 1) / rawUnit));
+}
+
+void deleteBytes(void *bytes) { delete static_cast<QByteArray *>(bytes); }
+
+QImage unpacked(const QByteArray &packed, QSize size) {
+    auto bits = std::make_unique<QByteArray>(qUncompress(packed));
+    if (bits->size() != qint64(size.width()) * size.height() * 4)
+        return {};
+    QImage image(reinterpret_cast<uchar *>(bits->data()), size.width(), size.height(), QImage::Format_ARGB32_Premultiplied, deleteBytes, bits.get());
+    if (!image.isNull())
+        bits.release();
+    return image;
+}
 
 }
 
-QFuture<QByteArray> SvgPlayer::drawn(int index) {
+QFuture<QByteArray> SvgPlayer::drawn(int index, bool required) {
     QFuture<QByteArray> &frame = m_frames[m_motion.inLoop(index)];
     if (frame.isValid())
         return frame;
     const QByteArray drawing = m_motion.drawing(m_motion.seconds(index));
     const QByteArray name = QCryptographicHash::hash(drawing, QCryptographicHash::Sha1);
     QFuture<QByteArray> &found = m_drawn[name];
-    if (!found.isValid())
-        found = QtFuture::makeReadyVoidFuture().then(QThreadPool::globalInstance(), [drawing, size = m_size] {
-            const QImage image = SvgMotion::draw(drawing, size);
-            QByteArray packed = image.isNull() ? QByteArray() : qCompress(image.constBits(), image.sizeInBytes(), 1);
+    if (!found.isValid()) {
+        const int tokens = rawTokens(m_size);
+        if (required)
+            rawMemory.acquire(tokens);
+        else if (!rawMemory.tryAcquire(tokens))
+            return {};
+        found = QtFuture::makeReadyVoidFuture().then(QThreadPool::globalInstance(), [drawing, size = m_size, tokens] {
+            QByteArray packed;
+            {
+                const QImage image = SvgMotion::draw(drawing, size);
+                if (!image.isNull())
+                    packed = qCompress(image.constBits(), image.sizeInBytes(), 1);
+            }
             packed.squeeze();
+            rawMemory.release(tokens);
             return packed;
         });
+    }
     return frame = found;
 }
 
 PictureFrame SvgPlayer::read(QSize size, int index) {
+    if (rawTokens(size) > rawUnits)
+        return {};
     const std::optional<int> last = m_motion.last();
     const bool over = last && index > *last;
     if (over)
@@ -44,18 +84,17 @@ PictureFrame SvgPlayer::read(QSize size, int index) {
     }
     QElapsedTimer clock;
     clock.start();
-    const QFuture<QByteArray> found = drawn(index);
+    const QFuture<QByteArray> found = drawn(index, true);
     for (int next = index + 1; next <= index + framesAhead && (!last || next <= *last); ++next)
-        drawn(next);
+        if (!drawn(next, false).isValid())
+            break;
     const QByteArray packed = found.result();
     PictureFrame frame;
     frame.same = !m_last.isNull() && packed.constData() == m_shown.constData();
     if (!frame.same) {
-        const QByteArray bits = qUncompress(packed);
-        QImage image(size, QImage::Format_ARGB32_Premultiplied);
-        if (bits.isEmpty() || bits.size() != image.sizeInBytes())
+        QImage image = unpacked(packed, size);
+        if (image.isNull())
             return {};
-        std::copy(bits.cbegin(), bits.cend(), reinterpret_cast<char *>(image.bits()));
         m_last = image;
         m_shown = packed;
         m_bytes = 0;

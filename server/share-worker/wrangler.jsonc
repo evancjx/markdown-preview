@@ -28,9 +28,6 @@
     { "name": "CREATE_LIMITER", "namespace_id": "1001", "simple": { "limit": 10, "period": 60 } },
     { "name": "READ_LIMITER", "namespace_id": "1002", "simple": { "limit": 300, "period": 60 } }
   ],
-  // All IPs together may upload this many bytes a UTC day (src/upload-quota.ts).
-  // A 30-day link spans at most 31 UTC days, so live links hold at most
-  // 155 GB, plus expired ones until the daily purge deletes them.
   "durable_objects": {
     "bindings": [{ "name": "UPLOAD_QUOTA", "class_name": "UploadQuota" }]
   },
@@ -38,6 +35,8 @@
   "triggers": { "crons": ["17 3 * * *"] },
   "vars": {
     "APPLE_APP_ID": "5P3TSMNV42.doc.md-preview",
+    "DAILY_CLIENT_UPLOAD_BYTES": 100000000,
+    "DAILY_CREATE_UPLOAD_BYTES": 4000000000,
     "DAILY_UPLOAD_BYTES": 5000000000
   },
   "observability": { "enabled": true }

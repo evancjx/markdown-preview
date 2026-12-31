@@ -115,11 +115,9 @@ An asset with `source` is an image from the web, downloaded by the app when
 it made the link; `source` is the address the document uses for it (`http`
 or `https` only). The web viewer shows the asset wherever the HTML uses that
 address, so the image travels inside the encrypted share and no other server
-learns who opened the link. Not yet: a share opened in the app does not show
-these images. The app blocks web content in a received share and does not
-write these assets to disk, because the Markdown names them by their web
-address; showing them needs the app's renderer to map each address to its
-asset, as the viewer does.
+learns who opened the link. The app writes these assets beside the received
+document and gives the native renderer a local-only mapping from each source
+address to its bundled asset. An address with no bundled asset stays unloaded.
 
 `html` is the body the app's own renderer (`MarkdownHTML`, swift-markdown)
 produced at upload time. Only the web viewer uses it (§5), so the browser shows
@@ -234,16 +232,17 @@ the cron and lifecycle rule below, which KV's TTL would have replaced.
   (create, update, delete) and 300 reads per minute. Log nothing beyond what
   Cloudflare already logs; never log request bodies or the `Authorization`
   header.
-- Daily upload quota: a Durable Object (`src/upload-quota.ts`) counts the
-  bytes that all IPs together upload each UTC day, creates and updates
-  alike. An update counts its full size, because it also renews the link's
-  expiry: every object then lives on bytes counted in the last 30 days. Past
-  `DAILY_UPLOAD_BYTES` (5 GB) uploads answer `503 {"error":"quota_exceeded"}`
-  until the next day. A 30-day link spans at most 31 UTC days, so live links
-  hold at most 31 × 5 GB (155 GB), plus expired ones until a read or the
-  daily purge deletes them. The trade-off:
-  an abuser who reaches the quota stops new links for everyone until
-  midnight UTC.
+- Daily upload quotas: Durable Objects (`src/upload-quota.ts`) count each
+  client's bytes and all uploaded bytes each UTC day, with creates and updates
+  alike. A client IP may upload 100 MB; further uploads answer
+  `429 {"error":"rate_limited"}` without consuming the shared allowance.
+  Anonymous creates may consume the first 4 GB of the 5 GB shared ceiling,
+  reserving the final 1 GB for owner-authenticated updates. Past the applicable
+  shared ceiling, uploads answer `503 {"error":"quota_exceeded"}` until the
+  next day. An update counts its full size because it also renews the link's
+  expiry: every object then lives on bytes counted in the last 30 days. A
+  30-day link spans at most 31 UTC days, so live links hold at most 31 × 5 GB
+  (155 GB), plus expired ones until a read or the daily purge deletes them.
 - No CORS on write routes. `GET` needs CORS only if the viewer is on another
   origin (phase 2 decision).
 
@@ -325,13 +324,13 @@ and the File menu item from the first draft are dropped.
 - Read the text from `DocumentWindowController.currentMarkdown` /
   `currentFileURL`, not `document.markdown` (the sidebar can switch files).
 - Images: `ShareLinkAssets` collects the local images the rendered HTML
-  references, confined to the document's folder, and downloads up to 50 web
-  images (`http` ones over `https`; no cookies, six at a time, 20 s and 5 MB
-  each, supported types only) as assets
-  with a `source`. An image that cannot be downloaded stays a link. When the
-  envelope is too large, the largest web images are left out first (each
-  costs about its own size: DEFLATE takes back most of base64), then the local
-  ones.
+  references, confined to the document's folder, and downloads up to 50
+  public web images (`http` ones over `https`; no cookies, six at a time,
+  20 s and 5 MB each, supported types only; local, private, and reserved
+  destinations are omitted) as assets with a `source`. An image that cannot
+  be downloaded stays a link. When the envelope is too large, the largest
+  web images are left out first (each costs about its own size: DEFLATE takes
+  back most of base64), then the local ones.
 
 **Not possible without collaboration (investigated, rejected):** Pages' Copy
 Link sits next to Copy because Pages adds its rows to an iCloud collaboration

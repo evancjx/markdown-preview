@@ -126,8 +126,7 @@ final class SharePayloadTests: XCTestCase {
             .init(path: "web/1.png", type: "image/png", data: Data("w".utf8), source: "https://example.com/w.png"),
         ])
         let file = try payload.unpack(into: shareFolder)
-        // The Markdown names a web image by its address, so no file is written for it.
-        XCTAssertFalse(FileManager.default.fileExists(
+        XCTAssertTrue(FileManager.default.fileExists(
             atPath: file.deletingLastPathComponent().appendingPathComponent("web").path))
 
         XCTAssertEqual(file.lastPathComponent, "Plan.md")
@@ -137,6 +136,29 @@ final class SharePayloadTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: image), Data("png".utf8))
         XCTAssertFalse(FileManager.default.fileExists(atPath: shareFolder.appendingPathComponent("outside.png").path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: stale.path))
+    }
+
+    func testUnpackedWebAssetsLoadOnlyTheirMappedLocalBytes() throws {
+        let shareFolder = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: shareFolder) }
+        let payload = SharePayload(title: "Images", markdown: "![x](http://example.com/x.png)", html: "", assets: [
+            .init(path: "web/1.png", type: "image/png", data: Data("picture".utf8),
+                  source: "http://example.com/x.png"),
+            .init(path: "web/2.svg", type: "image/svg+xml", data: Data("<svg/>".utf8),
+                  source: "https://example.com/x.svg"),
+        ])
+        let file = try payload.unpack(into: shareFolder)
+        let assets = SharePayload.unpackedWebAssets(for: file)
+        let prefix = try XCTUnwrap(assets.load(URL(string: "https://example.com/x.png")!, first: 3))
+        XCTAssertEqual(prefix.data, Data("pic".utf8))
+        XCTAssertFalse(prefix.whole)
+        XCTAssertFalse(prefix.isDrawing)
+        let svg = try XCTUnwrap(assets.load(URL(string: "https://example.com/x.svg")!))
+        XCTAssertEqual(svg.data, Data("<svg/>".utf8))
+        XCTAssertTrue(svg.whole)
+        XCTAssertTrue(svg.isDrawing)
+        XCTAssertNil(assets.load(URL(string: "https://attacker.example/track.png")!))
     }
 
     func testUnpacksAnUntitledShareUnderAFallbackName() throws {
