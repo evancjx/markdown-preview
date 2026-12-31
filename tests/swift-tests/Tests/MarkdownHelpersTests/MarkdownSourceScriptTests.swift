@@ -11,7 +11,7 @@ final class MarkdownSourceScriptTests: XCTestCase {
         let rewritten = InlineLocalAssets.rewriteRelativeImages(
             html: html,
             baseDirectory: URL(fileURLWithPath: "/tmp/qltest-source/", isDirectory: true),
-            reader: { _ in Data([0xDE, 0xAD]) }
+            reader: { _, _ in Data([0xDE, 0xAD]) }
         ).html
         let marker = "window.MdPreview = window.MdPreview || {}; window.MdPreview.source = "
         let start = try XCTUnwrap(rewritten.range(of: marker)).upperBound
