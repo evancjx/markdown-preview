@@ -65,6 +65,13 @@ These came from the maintainer. Do not undo one without asking.
   preview panel, and the pointer over a picture is the arrow (the
   maintainer asked for the two).
 
+## Limits
+
+- A raster animation moves when it has at most 1,000 frames and at most
+  4,096 × 4,096 pixels. A larger GIF, APNG, or WebP shows its first frame
+  as a still picture. The frame limit is checked before the store reads
+  the metadata of each frame and is shared by file, data, and web images.
+
 ## Open work
 
 - **Pictures of the web, the open parts** (from the review of the first
